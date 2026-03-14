@@ -54,8 +54,7 @@
 #include <string.h>
 #define PushButton 7
 #define RST_Pin 8
-#define 
-SoftwareSerial LoRa(4, 5);
+SoftwareSerial LoRa(4, 5); //set to RX,TX, so 4 to LoRa Tx, 5 to LoRa Rx
 
 int Button_state = LOW;
 int Button_new = LOW;

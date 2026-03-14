@@ -58,7 +58,7 @@
 #define motor_en 9
 #define limit1 2
 
-SoftwareSerial LoRa(4, 5);
+SoftwareSerial LoRa(4, 5); //set to RX,TX, so 4 to LoRa Tx, 5 to LoRa Rx
 volatile char last_command = 0;  // 'H' or 'L'
 volatile bool new_data = false;
 
