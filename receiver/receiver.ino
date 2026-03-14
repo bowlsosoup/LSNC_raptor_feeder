@@ -52,14 +52,19 @@
 #include <string.h>
 #include <SoftwareSerial.h>
 #define LED_pin 10
-#define RST_Pin 8
-#define motor_1a 5
-#define motor_2a 6
+#define RST_Pin 6
+#define motor_1a 7
+#define motor_2a 8
 #define motor_en 9
+#define limit1 2
 
 SoftwareSerial LoRa(4, 5);
 volatile char last_command = 0;  // 'H' or 'L'
 volatile bool new_data = false;
+
+void limit_ISR() {
+  digitalWrite(motor_1a, LOW);
+}
 
 void setup() {
   Serial.begin(115200);
@@ -69,7 +74,8 @@ void setup() {
   pinMode(motor_1a, OUTPUT);
   pinMode(motor_2a, OUTPUT);
   pinMode(motor_en, OUTPUT);
-  
+  pinMode(limit1, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(limit1), limit_ISR, LOW); //trigger when low
   // Fast configuration
   LoRa.println("AT+BAND=915000000");
   LoRa.println("AT+ADDRESS=2");
