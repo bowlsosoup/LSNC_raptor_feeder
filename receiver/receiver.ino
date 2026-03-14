@@ -47,59 +47,6 @@
 
 // }
 
-
-//--------------------------------------------------TRANSMITTER HERE-----------------------------------
-
-// #include <SoftwareSerial.h>
-// #include <string.h>
-// #define PushButton 7
-// #define RST_Pin 8
-
-// SoftwareSerial LoRa(2, 3);
-
-// int Button_state = LOW;
-// int Button_new = LOW;
-
-// void setup() {
-//   Serial.begin(115200);
-//   LoRa.begin(115200);
-//   pinMode(RST_Pin, OUTPUT);
-//   digitalWrite(RST_Pin, HIGH);
-//   delay(1000);
-//   LoRa.println("AT+BAND=915000000");
-//   delay(100);
-//   LoRa.println("AT+ADDRESS=1");
-//   delay(100);
-//   LoRa.println("AT+NETWORKID=6");
-//   delay(100);
-//   LoRa.println("AT+PARAMETER=9,7,1,12");
-//   delay(100);
-//   LoRa.println("AT+CRFOP=22");
-//   delay(100);
-
-//   while(LoRa.available()) Serial.println(LoRa.readString());
-//   Serial.println("Transmitter ready");
-
-//   pinMode(PushButton, INPUT);
-//   Button_state = digitalRead(PushButton);
-// }
-
-// void loop() {
-//   static int last_button = HIGH;
-//   int current_button = digitalRead(PushButton);
-  
-//   if(current_button == LOW && last_button == HIGH) {  // Button press
-//     // Just send 'T' for toggle
-//     LoRa.println("AT+SEND=2,1,T");
-//     Serial.println("Toggle sent");
-    
-//     delay(50);  // Debounce
-//   }
-  
-//   last_button = current_button;
-// }
-
-
 //--------------------------------------------------RECEIVER HERE-----------------------------------
 
 #include <string.h>
@@ -110,7 +57,7 @@
 #define motor_2a 6
 #define motor_en 9
 
-SoftwareSerial LoRa(2, 3);
+SoftwareSerial LoRa(4, 5);
 volatile char last_command = 0;  // 'H' or 'L'
 volatile bool new_data = false;
 
