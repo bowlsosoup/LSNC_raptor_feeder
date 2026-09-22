@@ -64,6 +64,7 @@ volatile bool new_data = false;
 
 void limit_ISR() {
   digitalWrite(motor_1a, LOW);
+  digitalWrite(LED_pin, LOW);
 }
 
 void setup() {
@@ -77,15 +78,22 @@ void setup() {
   pinMode(limit1, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(limit1), limit_ISR, LOW); //trigger when low
   // Fast configuration
-  LoRa.println("AT+BAND=915000000");
-  LoRa.println("AT+ADDRESS=2");
-  LoRa.println("AT+NETWORKID=6");
-  LoRa.println("AT+PARAMETER=9,7,1,12");
-  LoRa.println("AT+CRFOP=22");
-  
+  LoRa.println("AT+RESET");
   delay(100);
-  while(LoRa.available()) LoRa.read();  // Clear buffer
-  
+  LoRa.println("AT+BAND=915000000");
+  delay(100);
+  LoRa.println("AT+ADDRESS=2");
+  delay(100);
+  LoRa.println("AT+NETWORKID=6");
+  delay(100);
+  LoRa.println("AT+PARAMETER=9,7,1,12");
+  delay(100);
+  LoRa.println("AT+CRFOP=22");
+  delay(100);
+  // LoRa.println("AT+BAUD=115200");
+  // delay(100);
+  while(LoRa.available()) Serial.println(LoRa.readString());
+  // while(LoRa.available()) LoRa.read();  // Clear buffer
   Serial.println("Receiver ready");
   pinMode(LED_pin, OUTPUT);
   digitalWrite(LED_pin, LOW);
@@ -96,12 +104,10 @@ void loop() {
   while(LoRa.available()) {
     char c = LoRa.read();
     
-    if(c == 'T') {  // Toggle command
-      static bool led_state = false;
-      led_state = !led_state;
-      digitalWrite(LED_pin, led_state);
-      digitalWrite(motor_1a, led_state);
-      Serial.println(led_state ? "LED ON" : "LED OFF");
+    if(c == 'T') {
+      digitalWrite(LED_pin, HIGH);
+      digitalWrite(motor_1a, HIGH);
+      Serial.println(c);
     }
     delay(50);
   }
