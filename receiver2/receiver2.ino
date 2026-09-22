@@ -62,8 +62,8 @@ void setup() {
 
   Serial.println("Receiver ready");
   // analogWrite(motor_en, 80);
-  digitalWrite(motor1, LOW);
-  digitalWrite(motor2, HIGH);
+  digitalWrite(motor1, HIGH);
+  digitalWrite(motor2, LOW);
 
   digitalWrite(LED_pin, LOW);
 }
