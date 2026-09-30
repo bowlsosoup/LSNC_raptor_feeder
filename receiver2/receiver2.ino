@@ -2,12 +2,19 @@
 
 #include <string.h>
 #include <SoftwareSerial.h>
+#include <SparkFunTMP102.h>
+
 #define LED_pin 3
 #define RST_Pin 11
+
 #define limit 2
 #define motor1 7
 #define motor2 9
 #define motor_en 6
+
+#define heater 10
+TMP102 sensorRight; // default I2C address = 0x49
+TMP102 sensorLeft; // default I2C address = 0x48
 
 SoftwareSerial LoRa(13, 12); //set to RX,TX, so 4 to LoRa Tx, 5 to LoRa Rx
 volatile char last_command = 0;  // 'H' or 'L'
@@ -19,6 +26,11 @@ char command[2];
 volatile bool pressed = false;
 volatile uint32_t prev_time = 0;
 const uint16_t DEBOUNCE = 40;
+
+volatile uint32_t prev_time_heat = 0;
+const uint16_t DEBOUNCE_HEAT = 1000;
+float tempCLeft = 0.0;
+float tempCRight = 0.0;
 
 void limit_ISR() {
   uint32_t curr_time = millis();
@@ -60,6 +72,9 @@ void setup() {
   pinMode(limit, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(limit), limit_ISR, FALLING); //trigger when low
 
+  Wire.begin();
+  tmp102_setup();
+
   Serial.println("Receiver ready");
   // analogWrite(motor_en, 80);
   digitalWrite(motor1, HIGH);
@@ -85,7 +100,43 @@ void loop() {
     delay(50);
   }
 
-  
+  //still blocking
+  uint32_t curr_time_heat = millis();
+  if(curr_time_heat - prev_time_heat >= DEBOUNCE_HEAT) {
+    tempCRight = sensorRight.readTempC();
+    tempCLeft = sensorLeft.readTempC();
+
+    if (tempCRight <= 5 || tempCLeft <= 5) {
+      digitalWrite(heater, HIGH);
+    }
+    else {
+      digitalWrite(heater, LOW);
+    }
+    prev_time_heat = curr_time_heat;
+  }
+
+
+
+  // float tempFRight = (tempCRight * 9/5) + 32;
+  // float tempFLeft = (tempCLeft * 9/5) + 32;
+
+  // Serial.print(tempFRight);
+  // Serial.print(",");
+  // Serial.println(tempFLeft);
+
+}
+
+void tmp102_setup() {
+  while(!sensorRight.begin(0x48)){
+    Serial.println("TMP102 Right not detected. Check wiring!");
+  }
+
+  while(!sensorLeft.begin(0x49)){
+    Serial.println("TMP102 Left not detected. Check wiring!");
+  }
+
+  Serial.println("Right & Left Conected!");
+  return;
 }
 
 void parsePacket(String res) {
