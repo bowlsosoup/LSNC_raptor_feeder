@@ -5,18 +5,20 @@
 #include <SparkFunTMP102.h>
 
 #define LED_pin 3
-#define RST_Pin 11
+// #define RST_Pin 11
+#define RST_Pin 8
 
 #define limit 2
-#define motor1 7
-#define motor2 9
+#define motor2 7
+#define motor1 9
 #define motor_en 6
 
-#define heater 10
+// #define heater 10
 TMP102 sensorRight; // default I2C address = 0x49
 TMP102 sensorLeft; // default I2C address = 0x48
 
-SoftwareSerial LoRa(13, 12); //set to RX,TX, so 4 to LoRa Tx, 5 to LoRa Rx
+// SoftwareSerial LoRa(13, 12); //set to RX,TX, so 4 to LoRa Tx, 5 to LoRa Rx
+SoftwareSerial LoRa(10, 11);
 volatile char last_command = 0;  // 'H' or 'L'
 char readChar;
 const char StartPacket = 'Z';
@@ -73,7 +75,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(limit), limit_ISR, FALLING); //trigger when low
 
   Wire.begin();
-  tmp102_setup();
+  // tmp102_setup();
 
   Serial.println("Receiver ready");
   // analogWrite(motor_en, 80);
@@ -101,19 +103,19 @@ void loop() {
   }
 
   //still blocking
-  uint32_t curr_time_heat = millis();
-  if(curr_time_heat - prev_time_heat >= DEBOUNCE_HEAT) {
-    tempCRight = sensorRight.readTempC();
-    tempCLeft = sensorLeft.readTempC();
+  // uint32_t curr_time_heat = millis();
+  // if(curr_time_heat - prev_time_heat >= DEBOUNCE_HEAT) {
+  //   tempCRight = sensorRight.readTempC();
+  //   tempCLeft = sensorLeft.readTempC();
 
-    if (tempCRight <= 5 || tempCLeft <= 5) {
-      digitalWrite(heater, HIGH);
-    }
-    else {
-      digitalWrite(heater, LOW);
-    }
-    prev_time_heat = curr_time_heat;
-  }
+  //   if (tempCRight <= 5 || tempCLeft <= 5) {
+  //     digitalWrite(heater, HIGH);
+  //   }
+  //   else {
+  //     digitalWrite(heater, LOW);
+  //   }
+  //   prev_time_heat = curr_time_heat;
+  // }
 
 
 
@@ -160,7 +162,7 @@ void parsePacket(String res) {
   if(msg == "l") {
     last_command = !last_command;
     digitalWrite(LED_pin, HIGH);
-    analogWrite(motor_en, 200);
+    analogWrite(motor_en, 180);
   }
 }
 
