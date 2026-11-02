@@ -30,19 +30,23 @@
 
 ## 🧭 About
 
-[Describe what the project is, why you built it, and the problem it solves. Who is it for? Rehabbers, falconers, wildlife researchers, hobbyists?]
+This project was originally created by the Multidisciplinary Design Program Leslie Science and Nature Center student research team at the University of Michigan.
 
-**Project status:** `[Prototype / Beta / Stable]`
+The purpose of this project is to provide all the tools and resources to create your own remote controlled raptor feeder than can be used for school demonstrations or as a stand in feeder that stays in the enclosure. There is also the ability to connect 4 different dispensers with a single remote, allowing a trainer to have a raptor travel from one dispenser to another, expanding the demonstration experience. This also frees up other nature center staff to go to other demonstrations or to maintain the nature center. 
+
+Rehabbers, wildlife researchers, and nature center employees can take advantage of this machine.
+
+**Project status:** `Beta`
 
 ---
 
 ## ✨ Features
 
-- [Feature 1, e.g. Remote-controlled dispensing up to X meters]
-- [Feature 2, e.g. Weatherproof enclosure]
-- [Feature 3, e.g. Battery life of X hours]
-- [Feature 4, e.g. Camera for live monitoring]
-- [Feature 5]
+- Remote-controlled dispensing over 1000 ft in line of sight usage
+- Rated for IP insert weather proofing
+- Battery life of [insert] hours
+- 8 sections for raptor food
+- Up to 4 different dispensers per remote
 
 ---
 
