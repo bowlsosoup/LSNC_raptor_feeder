@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <SoftwareSerial.h>
 #include <SparkFunTMP102.h>
+#include <EEPROM.h>
 
 // ---------------- pins ----------------
 // I2C (TMP102) is fixed on A4 = SDA, A5 = SCL
@@ -17,6 +18,15 @@
 // Set to 0 while testing with only the right sensor plugged in
 #define USE_LEFT      1
 
+// ----------------- previous id stored in memory --------
+const int MEMORY_ADDR = 0;
+typedef struct
+{
+  uint16_t OLD_ID;
+  bool VALID;
+} DATA;
+
+DATA old_data;
 // ---------------- temperature ----------------
 const uint16_t TEMP_INTERVAL = 250;   // ms between reads
 const float HEAT_ON_BELOW  = 12.0;    // C: heater on when all sensors below this
@@ -80,7 +90,7 @@ void handleMessage(const String &data) {
   // toggle command
   if (data == "T") {
     Serial.println("[RX] Transmitter sent toggle command to this receiver module");
-    analogWrite(MOTOR_EN, 180);
+    analogWrite(MOTOR_EN, 150);
     return;
   }
 
@@ -110,6 +120,11 @@ void handleMessage(const String &data) {
         sendTo(TRANS_ADDR, "ACK:" + String(myAddr));
         delay(200);
       }
+
+      // save confirmed data to EEPROM
+      old_data.OLD_ID = id;
+      old_data.VALID = true;
+      EEPROM.put(MEMORY_ADDR, old_data);
     } else {
       Serial.println("[RX] " + String(id) + " ignored SETADDR meant for ID: " + String(targetId));
     }
@@ -186,6 +201,7 @@ void checkTemps() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.println("starting up");
   LoRa.begin(9600);
   pinMode(RST_PIN, OUTPUT);
   digitalWrite(RST_PIN, HIGH);
@@ -209,12 +225,12 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(LIMIT), limitISR, FALLING);
   digitalWrite(MOTOR1, HIGH);
   digitalWrite(MOTOR2, LOW);
-  generateId();
 
   Wire.begin();
   Wire.setWireTimeout(3000, true);  // auto-reset the bus if it hangs
   tmp102Setup();
   Serial.println("Receiver ready");
+  TryIdFromMemory();
 }
 
 void loop() {
@@ -246,9 +262,27 @@ void loop() {
   // limit switch hit: stop motor
   if (pressed) {
     pressed = false;
+    // analogWrite(MOTOR_EN, 0);
+    digitalWrite(MOTOR1, LOW);
+    digitalWrite(MOTOR2, HIGH);
+    analogWrite(MOTOR_EN, 100);
+    delay(5);
     analogWrite(MOTOR_EN, 0);
+    digitalWrite(MOTOR1, HIGH);
+    digitalWrite(MOTOR2, LOW);
     Serial.println("limit hit, motor stopped");
   }
 
   checkTemps();
+}
+
+void TryIdFromMemory() {
+  DATA prev_data;
+  EEPROM.get(MEMORY_ADDR, prev_data);
+  if (prev_data.VALID) {
+    id = prev_data.OLD_ID;
+    Serial.println("[RX] Found old ID in memory: " + String(id));
+  } else {
+    generateId();
+  }
 }
