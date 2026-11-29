@@ -1,20 +1,21 @@
 //------------------------------------transmitter------------------------------------
 #include <SoftwareSerial.h>
+#include <EEPROM.h>
 
 #define RECEIVERS_RST_PIN 2
 //-----------------NEW PINOUT-----------------
-// #define LORA_RST_PIN 5
-// #define btn_0 6
-// #define btn_1 7
-// #define btn_2 8
-// #define btn_3 9
+#define LORA_RST_PIN 5
+#define btn_0 6
+#define btn_1 7
+#define btn_2 8
+#define btn_3 9
 
 //-----------------OLD PINOUT-----------------
-#define LORA_RST_PIN 6
-#define btn_0 9
-#define btn_1 10
-#define btn_2 11
-#define btn_3 12
+// #define LORA_RST_PIN 6
+// #define btn_0 9
+// #define btn_1 10
+// #define btn_2 11
+// #define btn_3 12
 
 #define led_0 17   // A3
 #define led_1 16   // A2
@@ -25,22 +26,37 @@
 // 1 = buttons wired to GND (internal pull-ups, pressed = LOW)
 #define BTN_ACTIVE_LOW 0
 
-struct ReceiverData {
+struct MacroData {
   uint8_t btn_macro;
   uint8_t led_macro;
-  uint16_t lora_addr;
   uint16_t id;
-  bool wasDown;
-  uint32_t lastSend;
-  uint32_t ledOffAt;   // 0 = LED not lit
 
-  ReceiverData(uint8_t _btn = 0, uint8_t _led = 0, uint16_t addr = 9, uint16_t _id = 0)
-    : btn_macro(_btn), led_macro(_led), lora_addr(addr), id(_id),
-      wasDown(false), lastSend(0), ledOffAt(0) {}
+  MacroData(uint8_t btn = 0, uint8_t led = 0, uint16_t _id = 0)
+    : btn_macro(btn), led_macro(led), id(_id) {}
 };
 
-SoftwareSerial LoRa(4, 5);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
-// SoftwareSerial LoRa(3, 4);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
+struct MemoryData : public MacroData {
+  MemoryData(uint8_t btn = 0, uint8_t led = 0, uint16_t _id = 0)
+    : MacroData(btn, led, _id) {}
+};
+
+struct ReceiverData : public MacroData {
+  uint16_t lora_addr;
+  bool wasDown;
+  uint32_t lastSend;
+  uint32_t ledOffAt;
+
+  ReceiverData(uint8_t btn = 0, uint8_t led = 0, uint16_t addr = 9, uint16_t _id = 0)
+    : MacroData(btn, led, _id),
+      lora_addr(addr),
+      wasDown(false),
+      lastSend(0),
+      ledOffAt(0) {}
+};
+int MEMORY_ADDR = 0;
+
+// OLD PINOUT: SoftwareSerial LoRa(4, 5);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
+SoftwareSerial LoRa(3, 4);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
 
 const uint16_t TRANS_ADDR = 1;
 const uint16_t TEMP_ADDR = 9;   // temporary address unassigned receivers sit on
@@ -109,28 +125,39 @@ void handleMessage(uint16_t from, const String &data) {
   if (nodesDone >= MAX_NODES) return;
   uint16_t nextAddr = FIRST_NODE + nodesDone;
 
-  if (data.startsWith("SETUP:")) {  // SETUP:<id>[:<oldAddr>:<valid>]
+  if (data.startsWith("SETUP:")) {  // SETUP:<id>
     if (pendingId != 0) return;     // one handshake at a time
     int c1 = data.indexOf(':');
     int c2 = data.indexOf(':', c1 + 1);   // -1 when no old data was sent
     String idStr = (c2 < 0) ? data.substring(c1 + 1) : data.substring(c1 + 1, c2);
     uint16_t targetId = idStr.toInt();
     if (targetId == 0) return;
-
-    if (c2 >= 0) {
-      int c3 = data.indexOf(':', c2 + 1);
-      if (c3 > 0) {
-        Serial.println("[TX] old addr " + data.substring(c2 + 1, c3) + ", valid " + data.substring(c3 + 1));
-      }
-    }
-
     pendingId = targetId;
     pendingAddr = nextAddr;
     Serial.println("[TX] Received SETUP from " + String(targetId));
     sendTo(TEMP_ADDR, "SETADDR:" + String(targetId) + ":" + String(nextAddr));
     pendingTimer = millis();   // start the clock after the blocking send
   } else if (pendingId != 0 && data.startsWith("ACK:") && data.substring(4).toInt() == pendingAddr) {
-    receivers[nodesDone] = ReceiverData(BTN_PINS[nodesDone], LED_PINS[nodesDone], pendingAddr, pendingId);
+    // iterate through EEPROM to see if we have mapped this to a button and led already
+    MEMORY_ADDR = 0;
+    bool flag = false;
+    for(int i = 0; i < nodesDone; i++) {
+      MemoryData mem_data;
+      EEPROM.get(MEMORY_ADDR, mem_data);
+      if (mem_data.id == pendingId) {
+        receivers[nodesDone] = ReceiverData(mem_data.btn_macro, mem_data.led_macro, pendingAddr, mem_data.id);
+        flag = true;
+      }
+      MEMORY_ADDR += sizeof(mem_data);
+    }
+
+    // not found in EEPROM
+    if (!flag) {
+      receivers[nodesDone] = ReceiverData(BTN_PINS[nodesDone], LED_PINS[nodesDone], pendingAddr, pendingId);
+      MemoryData mem_data = MemoryData(BTN_PINS[nodesDone], LED_PINS[nodesDone], pendingId);
+      EEPROM.put(MEMORY_ADDR, mem_data);
+      MEMORY_ADDR = nodesDone * sizeof(MemoryData);
+    }
     nodesDone++;
     Serial.println("Receiver " + String(pendingId) + " confirmed at address " + String(pendingAddr));
     pendingId = 0;   // handshake finished
