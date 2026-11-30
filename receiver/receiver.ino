@@ -23,7 +23,7 @@ const int MEMORY_ADDR = 0;
 typedef struct
 {
   uint16_t OLD_ID;
-  bool VALID;
+  uint8_t VALID;   // 1 = saved id. uint8_t, not bool: unwritten EEPROM reads 0xFF
 } DATA;
 
 DATA old_data;
@@ -44,6 +44,11 @@ uint16_t myAddr = TEMP_ADDR;
 uint16_t id = 0;
 bool assigned = false;
 
+// ---------------- heartbeat ----------------
+const uint32_t HB_INTERVAL = 10000;   // ms between heartbeats (plus 0-2 s random jitter)
+uint32_t lastHb = 0;
+uint32_t hbWait = HB_INTERVAL;
+
 // ---------------- limit switch ----------------
 volatile bool pressed = false;
 volatile uint32_t prevTime = 0;
@@ -56,20 +61,40 @@ void generateId() {
   Serial.println("[RX] Generated new ID: " + String(id));
 }
 
+// One receive buffer shared by loop() and waitOK(), so a line split between them isn't lost
+String rxBuf;
+bool readLine(String &out) {
+  while (LoRa.available()) {
+    char c = LoRa.read();
+    if (c != '\n') { rxBuf += c; continue; }
+    out = rxBuf;
+    rxBuf = "";
+    out.trim();
+    if (out.length()) return true;
+  }
+  return false;
+}
+
+// +RCV lines that arrive while waiting for +OK (e.g. a "T" during a heartbeat send).
+// Before, waitOK() threw these away.
+#define HELD_MAX 3
+String held[HELD_MAX];
+uint8_t heldCount = 0;
+
 // module answers every command w/ +OK/+ERR
 bool waitOK(uint16_t timeout = 1000) {
-  static String line;
+  String line;
   unsigned long t = millis();
   while (millis() - t < timeout) {
-    while (LoRa.available()) {
-      char c = LoRa.read();
-      if (c != '\n') { line += c; continue; }
-      line.trim();
-      if (line.length()) Serial.println("[module] " + line);
-      bool ok = line.startsWith("+OK"), err = line.startsWith("+ERR");
-      line = "";
-      if (ok || err) return ok;
+    if (!readLine(line)) continue;
+    Serial.println("[module] " + line);
+    if (line.startsWith("+RCV=")) {
+      if (heldCount < HELD_MAX) held[heldCount++] = line;
+      else Serial.println("[warn] held queue full, dropped: " + line);
+      continue;
     }
+    if (line.startsWith("+OK")) return true;
+    if (line.startsWith("+ERR")) return false;
   }
   return false;
 }
@@ -95,6 +120,17 @@ void handleMessage(const String &data) {
     return;
   }
 
+  // transmitter wiped its table (reset button) or doesn't know us: drop address and re-pair.
+  // Must be checked before "if (assigned) return;" or paired receivers ignore it.
+  if (data == "RESET" && assigned) {
+    Serial.println("[RX] Transmitter asked us to re-pair");
+    assigned = false;
+    myAddr = TEMP_ADDR;
+    listen("AT+ADDRESS=" + String(TEMP_ADDR));
+    delay(random(100, 500));   // spread receivers out so their SETUPs don't collide
+    return;                    // loop() starts sending SETUP again with the same id
+  }
+
   if (assigned) return;
 
   // id assignment failed, try again
@@ -114,6 +150,7 @@ void handleMessage(const String &data) {
       myAddr = assignedAddr;
       listen("AT+ADDRESS=" + String(myAddr));
       assigned = true;
+      lastHb = millis();   // first heartbeat one interval from now
       Serial.println("[RX SUCCESS] Assigned to address " + String(myAddr));
 
       // repeat ACK in case one drops
@@ -124,12 +161,22 @@ void handleMessage(const String &data) {
 
       // save confirmed data to EEPROM
       old_data.OLD_ID = id;
-      old_data.VALID = true;
+      old_data.VALID = 1;
       EEPROM.put(MEMORY_ADDR, old_data);
     } else {
       Serial.println("[RX] " + String(id) + " ignored SETADDR meant for ID: " + String(targetId));
     }
   }
+}
+
+void processLine(const String &line) {
+  if (!line.startsWith("+RCV=")) return;   // +RCV=<addr>,<len>,<data>,<rssi>,<snr>
+  Serial.println("[rx] " + line);
+  int c1 = line.indexOf(',');
+  int c2 = line.indexOf(',', c1 + 1);
+  if (c1 < 0 || c2 < 0) return;
+  int len = line.substring(c1 + 1, c2).toInt();
+  handleMessage(line.substring(c2 + 1, c2 + 1 + len));
 }
 
 void limitISR() {
@@ -235,20 +282,23 @@ void setup() {
 }
 
 void loop() {
+  // messages that arrived during a blocking send (oldest first)
+  while (heldCount) {
+    String h = held[0];
+    for (uint8_t i = 1; i < heldCount; i++) held[i - 1] = held[i];
+    heldCount--;
+    processLine(h);
+  }
+
   // read messages from module
-  static String line;
-  while (LoRa.available()) {
-    char c = LoRa.read();
-    if (c != '\n') { line += c; continue; }
-    line.trim();
-    if (line.startsWith("+RCV=")) {
-      Serial.println("[rx] " + line);
-      int c1 = line.indexOf(',');
-      int c2 = line.indexOf(',', c1 + 1);
-      int len = line.substring(c1 + 1, c2).toInt();
-      handleMessage(line.substring(c2 + 1, c2 + 1 + len));
-    }
-    line = "";
+  String line;
+  while (readLine(line)) processLine(line);
+
+  // heartbeat so the transmitter knows we're still here
+  if (assigned && millis() - lastHb > hbWait) {
+    lastHb = millis();
+    hbWait = HB_INTERVAL + random(0, 2000);   // jitter so receivers don't keep colliding
+    sendTo(TRANS_ADDR, "HB:" + String(id));
   }
 
   // keep requesting an address, with jitter so receivers don't collide
@@ -280,7 +330,9 @@ void loop() {
 void TryIdFromMemory() {
   DATA prev_data;
   EEPROM.get(MEMORY_ADDR, prev_data);
-  if (prev_data.VALID) {
+  // only trust a saved id that was really written by us (fresh EEPROM is all 0xFF, which
+  // used to count as valid and gave every new receiver the same id 65535)
+  if (prev_data.VALID == 1 && prev_data.OLD_ID >= 1000 && prev_data.OLD_ID < 9999) {
     id = prev_data.OLD_ID;
     Serial.println("[RX] Found old ID in memory: " + String(id));
   } else {
