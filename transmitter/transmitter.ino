@@ -3,19 +3,11 @@
 #include <EEPROM.h>
 
 #define RECEIVERS_RST_PIN 2
-//-----------------NEW PINOUT-----------------
 #define LORA_RST_PIN 5
 #define btn_0 6
 #define btn_1 7
 #define btn_2 8
 #define btn_3 9
-
-//-----------------OLD PINOUT-----------------
-// #define LORA_RST_PIN 6
-// #define btn_0 9
-// #define btn_1 10
-// #define btn_2 11
-// #define btn_3 12
 
 #define led_0 17   // A3
 #define led_1 16   // A2
@@ -26,73 +18,246 @@
 // 1 = buttons wired to GND (internal pull-ups, pressed = LOW)
 #define BTN_ACTIVE_LOW 0
 
-struct MacroData {
-  uint8_t btn_macro;
-  uint8_t led_macro;
-  uint16_t id;
+#define MAX_SET_SIZE 7
+struct IntSet {
+  int values[MAX_SET_SIZE];
+  int size = 0;
 
-  MacroData(uint8_t btn = 0, uint8_t led = 0, uint16_t _id = 0)
-    : btn_macro(btn), led_macro(led), id(_id) {}
+  bool contains(int value) {
+    for (int i = 0; i < size; i++) {
+      if (values[i] == value) return true;
+    }
+    return false;
+  }
+
+  void insert(int value) {
+    if (size < MAX_SET_SIZE && !contains(value)) {
+      values[size++] = value;
+    }
+  }
+
+  void remove(int value) {
+    for (int i = 0; i < size; i++) {
+      if (values[i] == value) {
+        values[i] = values[--size];
+        return;
+      }
+    }
+  }
+
+  int pop() {
+    if (size == 0) return -1;
+    return values[--size];
+  }
 };
 
-struct MemoryData : public MacroData {
-  MemoryData(uint8_t btn = 0, uint8_t led = 0, uint16_t _id = 0)
-    : MacroData(btn, led, _id) {}
-};
+IntSet unassigned_lora_addrs;
+IntSet unassigned_macro_idx;
 
-struct ReceiverData : public MacroData {
-  uint16_t lora_addr;
-  bool wasDown;
-  uint32_t lastSend;
-  uint32_t ledOffAt;
-
-  ReceiverData(uint8_t btn = 0, uint8_t led = 0, uint16_t addr = 9, uint16_t _id = 0)
-    : MacroData(btn, led, _id),
-      lora_addr(addr),
-      wasDown(false),
-      lastSend(0),
-      ledOffAt(0) {}
-};
-int MEMORY_ADDR = 0;
-
-// OLD PINOUT: SoftwareSerial LoRa(4, 5);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
 SoftwareSerial LoRa(3, 4);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
 
-const uint16_t TRANS_ADDR = 1;
-const uint16_t TEMP_ADDR = 9;   // temporary address unassigned receivers sit on
-const uint16_t FIRST_NODE = 2;  // first receiver gets address 2
-const uint8_t  MAX_NODES = 4;
-const uint16_t ACK_TIMEOUT = 3000;
-const uint16_t DEBOUNCE = 40;
-const uint16_t SEND_LOCKOUT = 750;   // min ms between presses sent per button
-const uint16_t LED_ON_MS = 1000;
+const uint16_t TRANS_ADDR   = 1;
+const uint16_t TEMP_ADDR    = 9;    // temporary address unassigned receivers sit on
+const uint8_t  MAX_NODES    = 4;
+const uint16_t ACK_TIMEOUT  = 3000;
+const uint16_t SEND_LOCKOUT = 750;  // min ms between presses sent per button
+const uint16_t LED_ON_MS    = 1000;
 
 const uint8_t BTN_PINS[MAX_NODES] = {btn_0, btn_1, btn_2, btn_3};
 const uint8_t LED_PINS[MAX_NODES] = {led_0, led_1, led_2, led_3};
 
-uint8_t nodesDone = 0;  // receivers that have confirmed their address
-uint16_t pendingId = 0;
-uint16_t pendingAddr = 0;
-unsigned long pendingTimer = 0;
+//------------------------------------data types------------------------------------
+struct MacroData {
+  uint8_t macro_idx;
+  uint16_t id;
+  uint16_t lora_addr;
+
+  MacroData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : macro_idx(_macro_idx), id(_id), lora_addr(addr) {}
+};
+
+// One line of the EEPROM cache
+struct MemoryData : public MacroData {
+  uint8_t valid;   // 1 = line in use
+  uint32_t lru;    // age: 0 = most recently used, bigger = older
+
+  MemoryData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : MacroData(_macro_idx, _id, addr), valid(0), lru(0) {}
+
+  bool isValid() const { return valid == 1; }
+};
+
+struct ReceiverData : public MacroData {
+  bool wasDown;
+  uint32_t lastSend;
+  uint32_t ledOffAt;
+
+  ReceiverData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : MacroData(_macro_idx, _id, addr), wasDown(false), lastSend(0), ledOffAt(0) {}
+};
+
+uint8_t nodesDone = 0;  // receivers that have confirmed their address this session
 ReceiverData receivers[MAX_NODES];
 
-String heldRx;  // an +RCV line that arrived while waiting for +OK
+// index in receivers[] of an id that is already set up this session, else -1
+int findActive(uint16_t id) {
+  for (uint8_t i = 0; i < nodesDone; i++) {
+    if (receivers[i].id == id) return i;
+  }
+  return -1;
+}
+
+//------------------------------------EEPROM cache------------------------------------
+#define MEM_LINES 4
+#define EEPROM_MAGIC 0xA5  // arbitrary value set as a marker byte
+const int EEPROM_MAGIC_ADDR = MEM_LINES * sizeof(MemoryData);  // byte right after the table
+
+MemoryData memRead(int line) {
+  MemoryData d;
+  EEPROM.get(line * (int)sizeof(MemoryData), d);
+  return d;
+}
+
+void memWrite(int line, const MemoryData &d) {
+  EEPROM.put(line * (int)sizeof(MemoryData), d);
+}
+
+// Format the table the first time this sketch runs on a chip
+void memInit() {
+  if (EEPROM.read(EEPROM_MAGIC_ADDR) != EEPROM_MAGIC) {
+    Serial.println("EEPROM not formatted, clearing mapping table");
+    for (int i = 0; i < MEM_LINES; i++) memWrite(i, MemoryData());
+
+    // write marker byte at end of EEPROM cache
+    EEPROM.write(EEPROM_MAGIC_ADDR, EEPROM_MAGIC);
+  }
+}
+
+// Checks for a valid line holding this id, else -1
+int memFind(uint16_t id) {
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    if (d.isValid() && d.id == id) return i;
+  }
+  return -1;
+}
+
+// Find first free line, else -1
+int memFreeLine() {
+  for (int i = 0; i < MEM_LINES; i++) {
+    if (!memRead(i).isValid()) return i;
+  }
+  return -1;
+}
+
+// Find line of LRU data
+int memLRULine() {
+  int best = -1;
+  uint32_t bestAge = 0;
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    if (!d.isValid() || findActive(d.id) >= 0) continue;
+    if (best < 0 || d.lru >= bestAge) { best = i; bestAge = d.lru; }
+  }
+  return best;
+}
+
+// Mark a line as most-recently-used. Called on every add AND every hit
+void memTouch(int line) {
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    if (!d.isValid()) continue;
+    if (i == line) d.lru = 0;
+    else if (d.lru < 0xFFFF) d.lru++;
+    memWrite(i, d);
+  }
+}
+
+// Store a new mapping, evicting the LRU line if needed. Returns stored data (macro_idx may change on eviction)
+// valid == 0 on failure.
+MemoryData memAdd(MemoryData nd) {
+  int line = memFreeLine();
+  if (line < 0) {
+    line = memLRULine();
+    if (line < 0) return MemoryData();
+    MemoryData ev = memRead(line);
+    nd.macro_idx = ev.macro_idx;
+    unassigned_lora_addrs.insert(ev.lora_addr);
+    Serial.println("Evicted id " + String(ev.id) + " from line " + String(line));
+  }
+  nd.valid = 1;
+  nd.lru = 0;
+  memWrite(line, nd);
+  memTouch(line);
+  return nd;
+}
+
+void memPrint() {
+  Serial.println("---");
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    Serial.println("line " + String(i) + (d.isValid() ? "" : " (empty)") +
+                   ": id = " + String(d.id) + " macro_idx = " + String(d.macro_idx) +
+                   " lora addr = " + String(d.lora_addr) + " age = " + String(d.lru));
+  }
+  Serial.println("---");
+}
+
+// On startup initialize free lora addrs and macro indices, reserve those already in memory
+void InitSets() {
+  memInit();
+  for (int i = 2; i < 9; i++) {
+    unassigned_lora_addrs.insert(i);
+  }
+  for (int i = 0; i < MAX_NODES; i++) {
+    unassigned_macro_idx.insert(i);
+  }
+
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    if (d.isValid()) {
+      unassigned_lora_addrs.remove(d.lora_addr);
+      unassigned_macro_idx.remove(d.macro_idx);
+    }
+  }
+  memPrint();
+}
+
+//------------------------------------LoRa serial------------------------------------
+
+// Receive buffer shared by loop() and waitOK() to avoid data getting cut in half
+String rxBuf;
+bool readLine(String &out) {
+  while (LoRa.available()) {
+    char c = LoRa.read();
+    if (c != '\n') { rxBuf += c; continue; }
+    out = rxBuf;
+    rxBuf = "";
+    out.trim();
+    if (out.length()) return true;
+  }
+  return false;
+}
+
+// Small queue for +RCV lines that arrive while waiting for +OK
+#define HELD_MAX 3
+String held[HELD_MAX];
+uint8_t heldCount = 0;
 
 // module answers every command w/ +OK / +ERR
 bool waitOK(uint16_t timeout = 1000) {
-  static String line;
+  String line;
   unsigned long t = millis();
   while (millis() - t < timeout) {
-    while (LoRa.available()) {
-      char c = LoRa.read();
-      if (c != '\n') { line += c; continue; }
-      line.trim();
-      if (line.length()) Serial.println("[module] " + line);
-      bool ok = line.startsWith("+OK"), err = line.startsWith("+ERR");
-      if (line.startsWith("+RCV=") && heldRx.length() == 0) heldRx = line;  // keep it, loop() handles it
-      line = "";
-      if (ok || err) return ok;
+    if (!readLine(line)) continue;
+    Serial.println("[module] " + line);
+    if (line.startsWith("+RCV=")) {
+      if (heldCount < HELD_MAX) held[heldCount++] = line;
+      else Serial.println("[warn] held queue full, dropped: " + line);
+      continue;
     }
+    if (line.startsWith("+OK")) return true;
+    if (line.startsWith("+ERR")) return false;
   }
   return false;
 }
@@ -109,59 +274,103 @@ bool sendTo(uint16_t addr, const String &msg) {
   return listen("AT+SEND=" + String(addr) + "," + String(msg.length()) + "," + msg);
 }
 
+//------------------------------------pairing------------------------------------
+uint16_t pendingId = 0;
+uint16_t pendingAddr = 0;
+bool pendingAddrIsNew = false;
+unsigned long pendingTimer = 0;
+
+void blinkLed(uint8_t pin) {
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(pin, HIGH);
+    delay(100);
+    digitalWrite(pin, LOW);
+    delay(100);
+  }
+}
+
 void handleMessage(uint16_t from, const String &data) {
   // receiver acknowledged a button press: light that receiver's LED here
   if (data.startsWith("T:")) {
     uint16_t recId = data.substring(2).toInt();
     for (uint8_t i = 0; i < nodesDone; i++) {
       if (receivers[i].id == recId) {
-        digitalWrite(receivers[i].led_macro, HIGH);
+        digitalWrite(LED_PINS[receivers[i].macro_idx], HIGH);
         receivers[i].ledOffAt = millis() + LED_ON_MS;   // switched off in loop()
       }
     }
     return;
   }
 
-  if (nodesDone >= MAX_NODES) return;
-  uint16_t nextAddr = FIRST_NODE + nodesDone;
-
   if (data.startsWith("SETUP:")) {  // SETUP:<id>
     if (pendingId != 0) return;     // one handshake at a time
-    int c1 = data.indexOf(':');
-    int c2 = data.indexOf(':', c1 + 1);   // -1 when no old data was sent
-    String idStr = (c2 < 0) ? data.substring(c1 + 1) : data.substring(c1 + 1, c2);
-    uint16_t targetId = idStr.toInt();
+    uint16_t targetId = data.substring(6).toInt();
     if (targetId == 0) return;
+
+    int slot = findActive(targetId);
+    if (slot < 0 && nodesDone >= MAX_NODES) return;
+
+    int nextAddr;
+    int line = memFind(targetId);
+    if (slot >= 0) {
+      nextAddr = receivers[slot].lora_addr;
+      pendingAddrIsNew = false;
+    } else if (line >= 0) {          // found in EEPROM => reuse old lora addr
+      nextAddr = memRead(line).lora_addr;
+      pendingAddrIsNew = false;
+    } else {                         // unknown => take a free lora addr
+      nextAddr = unassigned_lora_addrs.pop();
+      if (nextAddr < 0) {
+        Serial.println("[TX] No free LoRa address");
+        return;
+      }
+      pendingAddrIsNew = true;
+    }
+
     pendingId = targetId;
     pendingAddr = nextAddr;
     Serial.println("[TX] Received SETUP from " + String(targetId));
     sendTo(TEMP_ADDR, "SETADDR:" + String(targetId) + ":" + String(nextAddr));
     pendingTimer = millis();   // start the clock after the blocking send
-  } else if (pendingId != 0 && data.startsWith("ACK:") && data.substring(4).toInt() == pendingAddr) {
-    // iterate through EEPROM to see if we have mapped this to a button and led already
-    MEMORY_ADDR = 0;
-    bool flag = false;
-    for(int i = 0; i < nodesDone; i++) {
-      MemoryData mem_data;
-      EEPROM.get(MEMORY_ADDR, mem_data);
-      if (mem_data.id == pendingId) {
-        receivers[nodesDone] = ReceiverData(mem_data.btn_macro, mem_data.led_macro, pendingAddr, mem_data.id);
-        flag = true;
+
+  } else if (pendingId != 0 && data.startsWith("ACK:") && (uint16_t)data.substring(4).toInt() == pendingAddr) {
+    int slot = findActive(pendingId);
+    int line = memFind(pendingId);
+    MacroData info;
+
+    if (line >= 0) {   // known id: reuse macro idx, mark as recently used
+      Serial.println("Found id " + String(pendingId) + " in EEPROM");
+      info = memRead(line);
+      memTouch(line);
+    } else {           // new id: store it (evicting if the table is full)
+      int macro_idx = 0;
+      // Take macro idx when a free line exists else reuse evicted macro idx
+      if (memFreeLine() >= 0) {
+        macro_idx = unassigned_macro_idx.pop();
+        if (macro_idx < 0) macro_idx = 0;
       }
-      MEMORY_ADDR += sizeof(mem_data);
+      MemoryData stored = memAdd(MemoryData(macro_idx, pendingId, pendingAddr));
+      if (!stored.isValid()) {
+        Serial.println("[TX] Could not store id " + String(pendingId));
+        if (pendingAddrIsNew) unassigned_lora_addrs.insert(pendingAddr);
+        pendingId = 0;
+        return;
+      }
+      info = stored;
     }
 
-    // not found in EEPROM
-    if (!flag) {
-      receivers[nodesDone] = ReceiverData(BTN_PINS[nodesDone], LED_PINS[nodesDone], pendingAddr, pendingId);
-      MemoryData mem_data = MemoryData(BTN_PINS[nodesDone], LED_PINS[nodesDone], pendingId);
-      EEPROM.put(MEMORY_ADDR, mem_data);
-      MEMORY_ADDR = nodesDone * sizeof(MemoryData);
-    }
-    nodesDone++;
-    Serial.println("Receiver " + String(pendingId) + " confirmed at address " + String(pendingAddr));
+    uint8_t s = (slot >= 0) ? slot : nodesDone;
+    receivers[s] = ReceiverData(info.macro_idx, pendingId, pendingAddr);
+    if (slot < 0) nodesDone++;
+
+    blinkLed(LED_PINS[receivers[s].macro_idx]);
+    Serial.println("Receiver " + String(pendingId) + " confirmed at address " +
+                   String(receivers[s].lora_addr) + ", macro " + String(receivers[s].macro_idx));
+    memPrint();
     pendingId = 0;   // handshake finished
-    if (nodesDone == MAX_NODES) Serial.println("All " + String(MAX_NODES) + " receivers set up");
+    if (nodesDone == MAX_NODES) {
+      Serial.println("All " + String(MAX_NODES) + " receivers set up");
+    }
   }
 }
 
@@ -200,6 +409,7 @@ void setup() {
   listen("AT+PARAMETER=9,7,1,12");
   listen("AT+CRFOP=22");
   listen("AT+ADDRESS=" + String(TRANS_ADDR));
+  InitSets();
   Serial.println("Transmitter ready");
 }
 
@@ -207,46 +417,44 @@ void loop() {
   // turn off receiver-acknowledge LEDs when their time is up
   for (uint8_t i = 0; i < nodesDone; i++) {
     if (receivers[i].ledOffAt && (long)(millis() - receivers[i].ledOffAt) >= 0) {
-      digitalWrite(receivers[i].led_macro, LOW);
+      digitalWrite(LED_PINS[receivers[i].macro_idx], LOW);
       receivers[i].ledOffAt = 0;
     }
   }
 
-  // handle a message that arrived during a blocking send
-  if (heldRx.length()) {
-    String h = heldRx;
-    heldRx = "";
+  // handle messages that arrived during a blocking send (oldest first)
+  while (heldCount) {
+    String h = held[0];
+    for (uint8_t i = 1; i < heldCount; i++) held[i - 1] = held[i];
+    heldCount--;
     processLine(h);
   }
 
   // handle messages received
-  static String line;
-  while (LoRa.available()) {
-    char c = LoRa.read();
-    if (c != '\n') { line += c; continue; }
-    line.trim();
-    processLine(line);
-    line = "";
-  }
+  String line;
+  while (readLine(line)) processLine(line);
 
   // setup message dropped: no ACK in time
   if (pendingId != 0 && (millis() - pendingTimer > ACK_TIMEOUT)) {
     Serial.println("[TX] No ACK for id: " + String(pendingId) + ", sending RESET");
     sendTo(TEMP_ADDR, "RESET");
+    // give back an address that was taken from the pool for this attempt
+    if (pendingAddrIsNew) unassigned_lora_addrs.insert(pendingAddr);
     pendingId = 0;
   }
 
-  // buttons: send one "T" per press (edge detect + debounce + lockout)
+  // buttons: send one "T" per press (edge detect + lockout)
   for (uint8_t i = 0; i < nodesDone; i++) {
+    uint8_t m = receivers[i].macro_idx;
 #if BTN_ACTIVE_LOW
-    bool down = !digitalRead(receivers[i].btn_macro);
+    bool down = !digitalRead(BTN_PINS[m]);
 #else
-    bool down = digitalRead(receivers[i].btn_macro);
+    bool down = digitalRead(BTN_PINS[m]);
 #endif
     uint32_t now = millis();
     if (down && !receivers[i].wasDown && now - receivers[i].lastSend >= SEND_LOCKOUT) {
       receivers[i].lastSend = now;
-      Serial.println("[TX] Button " + String(i + 1) + " -> receiver at address " + String(receivers[i].lora_addr));
+      Serial.println("[TX] Button " + String(m) + " -> receiver at address " + String(receivers[i].lora_addr));
       sendTo(receivers[i].lora_addr, "T");
     }
     receivers[i].wasDown = down;
