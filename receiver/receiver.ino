@@ -91,6 +91,7 @@ void handleMessage(const String &data) {
   if (data == "T") {
     Serial.println("[RX] Transmitter sent toggle command to this receiver module");
     analogWrite(MOTOR_EN, 150);
+    sendTo(TRANS_ADDR, "T:" + String(id));
     return;
   }
 
