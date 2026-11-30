@@ -1,5 +1,10 @@
 //------------------------------------transmitter------------------------------------
 #include <EEPROM.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <time.h>
+#include "arduino_secrets.h"   // SECRET_SSID, EAP_IDENTITY, EAP_USERNAME, EAP_PASSWORD, CALENDAR_URL
 
 #define TRANSMITTER_RST_PIN D2   // press: wipe pairings + tell receivers to re-pair
 #define LORA_RST_PIN D5
@@ -65,6 +70,12 @@ const uint16_t SEND_LOCKOUT = 750;  // min ms between presses sent per button
 const uint16_t LED_ON_MS    = 1000;
 const uint32_t HB_TIMEOUT   = 35000;  // mark receiver offline after 3 missed heartbeats
 
+// Calendar feeding schedule
+const uint32_t CAL_POLL_MS     = 60000;   // how often to fetch the calendar
+const uint32_t CAL_MIN_WINDOW  = 120;     // s: treat very short events as at least this long
+const char*    NTP_SERVER      = "pool.ntp.org";
+const char*    TZ_INFO         = "EST5EDT,M3.2.0,M11.1.0";  // US Eastern, switches DST automatically
+
 const uint8_t BTN_PINS[MAX_NODES] = {btn_0, btn_1, btn_2, btn_3};
 const uint8_t LED_PINS[MAX_NODES] = {led_0, led_1, led_2, led_3};
 
@@ -99,6 +110,11 @@ struct ReceiverData : public MacroData {
   ReceiverData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
     : MacroData(_macro_idx, _id, addr), wasDown(false), lastSend(0), ledOffAt(0),
       lastSeen(0), online(false) {}
+};
+
+struct FeedReq {
+  uint32_t start;   // event start (epoch seconds): with slot, identifies one feeding
+  uint8_t slot;     // 0-3 = macro_idx = button/LED 1-4
 };
 
 uint8_t nodesDone = 0;
@@ -241,7 +257,6 @@ void InitSets() {
 }
 
 //------------------------------------LoRa serial------------------------------------
-
 // Receive buffer shared by loop() and waitOK() to avoid data getting cut in half
 String rxBuf;
 bool readLine(String &out) {
@@ -463,6 +478,131 @@ void resetAll() {
   Serial.println("[TX] Reset done, waiting for receivers to re-pair");
 }
 
+//------------------------------------calendar schedule------------------------------------
+QueueHandle_t feedQueue;
+
+#define FIRED_MAX 16
+FeedReq fired[FIRED_MAX];
+uint8_t firedCount = 0, firedNext = 0;
+
+// Feedings already sent ensure one event triggers only once
+bool alreadyFired(const FeedReq &r) {
+  for (uint8_t i = 0; i < firedCount; i++) {
+    if (fired[i].start == r.start && fired[i].slot == r.slot) return true;
+  }
+  return false;
+}
+
+// Record feeding event in ring buffer
+void recordFired(const FeedReq &r) {
+  fired[firedNext] = r;
+  firedNext = (firedNext + 1) % FIRED_MAX;
+  if (firedCount < FIRED_MAX) firedCount++;
+}
+
+// Find receiver on a given button slot, else -1
+int findBySlot(uint8_t slot) {
+  for (uint8_t i = 0; i < nodesDone; i++) {
+    if (receivers[i].macro_idx == slot) return i;
+  }
+  return -1;
+}
+
+// Send the feeding, unless it was already sent
+void handleFeed(const FeedReq &r) {
+  if (alreadyFired(r)) return;
+  int s = findBySlot(r.slot);
+  if (s < 0) {
+    Serial.println("[CAL] Feeding for button " + String(r.slot) + " but no receiver paired there, retrying next poll");
+    return;
+  }
+  if (!receivers[s].online) {
+    Serial.println("[CAL] Feeding for button " + String(r.slot) + " but receiver " + String(receivers[s].id) + " is offline, retrying next poll");
+    return;
+  }
+  Serial.println("[CAL] Scheduled feeding on button " + String(r.slot) + ", receiver " + String(receivers[s].id));
+  if (sendTo(receivers[s].lora_addr, "T")) recordFired(r);   // if the module refused, retry next poll
+}
+
+// GET the script output (Google answers with a redirect)
+bool fetchCalendar(String &body) {
+  WiFiClientSecure client;
+  client.setInsecure();                  // no certificate check
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setTimeout(15000);
+  if (!http.begin(client, CALENDAR_URL)) {
+    Serial.println("[CAL] http.begin failed");
+    return false;
+  }
+  int code = http.GET();
+  bool ok = (code == HTTP_CODE_OK);
+  if (ok) body = http.getString();
+  else Serial.println("[CAL] GET failed: " + String(code) + " " + http.errorToString(code));
+  http.end();
+  return ok;
+}
+
+// Queue every button of every event happening right now
+void queueCurrentFeedings(const String &body, uint32_t now) {
+  int pos = 0;
+  while (pos < (int)body.length()) {
+    int nl = body.indexOf('\n', pos);
+    if (nl < 0) nl = body.length();
+    String ln = body.substring(pos, nl);
+    pos = nl + 1;
+    ln.trim();
+    if (!ln.length()) continue;
+    if (ln.startsWith("ERROR")) { Serial.println("[CAL] Script: " + ln); continue; }
+
+    int s1 = ln.indexOf(';');
+    int s2 = ln.indexOf(';', s1 + 1);
+    if (s1 < 0 || s2 < 0) continue;
+    uint32_t start = strtoul(ln.substring(0, s1).c_str(), nullptr, 10);
+    uint32_t end   = strtoul(ln.substring(s1 + 1, s2).c_str(), nullptr, 10);
+    if (end < start + CAL_MIN_WINDOW) end = start + CAL_MIN_WINDOW;  // don't miss short events between polls
+    if (now < start || now >= end) continue;                           // not happening now
+
+    String buttons = ln.substring(s2 + 1);
+    for (unsigned i = 0; i < buttons.length(); i++) {
+      char c = buttons[i];
+      if (c < '1' || c > '4') continue;
+      FeedReq r = { start, (uint8_t)(c - '0') };
+      xQueueSend(feedQueue, &r, 0);   // queue full: dropped, comes back on the next poll
+    }
+  }
+}
+
+// Connect to wifi and timezone, try queueing events if calendar fetched successfully
+void calendarTask(void *) {
+  bool ntpStarted = false;
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[CAL] WiFi not connected, retrying");
+      WiFi.reconnect();
+      vTaskDelay(pdMS_TO_TICKS(10000));
+      continue;
+    }
+    if (!ntpStarted) {
+      configTzTime(TZ_INFO, NTP_SERVER);   // keeps itself synced from now on
+      ntpStarted = true;
+      Serial.println("[CAL] WiFi connected, IP " + WiFi.localIP().toString());
+    }
+    time_t now = time(nullptr);
+    if (now < 1700000000) {                // clock not set yet (still 1970)
+      Serial.println("[CAL] Waiting for NTP time");
+      vTaskDelay(pdMS_TO_TICKS(2000));
+      continue;
+    }
+
+    String body;
+    if (fetchCalendar(body)) {
+      queueCurrentFeedings(body, (uint32_t)now);
+    }
+    vTaskDelay(pdMS_TO_TICKS(CAL_POLL_MS));
+  }
+}
+
 void processLine(const String &line) {
   if (!line.startsWith("+RCV=")) return;   // +RCV=<addr>,<len>,<data>,<rssi>,<snr>
   Serial.println("[rx] " + line);
@@ -508,6 +648,14 @@ void setup() {
   listen("AT+CRFOP=22");
   listen("AT+ADDRESS=" + String(TRANS_ADDR));
   InitSets();
+
+  // WiFi + calendar: don't wait for WiFi here, so pairing and buttons work even without it
+  feedQueue = xQueueCreate(8, sizeof(FeedReq));
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(SECRET_SSID, WPA2_AUTH_PEAP, EAP_IDENTITY, EAP_USERNAME, EAP_PASSWORD);
+  xTaskCreatePinnedToCore(calendarTask, "calendar", 12288, nullptr, 1, nullptr, 0);  // core 0, loop() is on core 1
+
   Serial.println("Transmitter ready");
 }
 
@@ -545,6 +693,10 @@ void loop() {
   // handle messages received
   String line;
   while (readLine(line)) processLine(line);
+
+  // scheduled feedings found by the calendar task
+  FeedReq req;
+  while (xQueueReceive(feedQueue, &req, 0) == pdTRUE) handleFeed(req);
 
   // setup message dropped: no ACK in time
   if (pendingId != 0 && (millis() - pendingTimer > ACK_TIMEOUT)) {
