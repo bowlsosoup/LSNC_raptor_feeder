@@ -1,7 +1,7 @@
 //------------------------------------transmitter------------------------------------
 #include <EEPROM.h>
 
-#define RECEIVERS_RST_PIN D2
+#define TRANSMITTER_RST_PIN D2   // press: wipe pairings + tell receivers to re-pair
 #define LORA_RST_PIN D5
 #define btn_0 D6
 #define btn_1 D7
@@ -63,6 +63,7 @@ const uint8_t  MAX_NODES    = 4;
 const uint16_t ACK_TIMEOUT  = 3000;
 const uint16_t SEND_LOCKOUT = 750;  // min ms between presses sent per button
 const uint16_t LED_ON_MS    = 1000;
+const uint32_t HB_TIMEOUT   = 35000;  // mark receiver offline after 3 missed heartbeats
 
 const uint8_t BTN_PINS[MAX_NODES] = {btn_0, btn_1, btn_2, btn_3};
 const uint8_t LED_PINS[MAX_NODES] = {led_0, led_1, led_2, led_3};
@@ -92,12 +93,15 @@ struct ReceiverData : public MacroData {
   bool wasDown;
   uint32_t lastSend;
   uint32_t ledOffAt;
+  uint32_t lastSeen;   // millis() of the last message heard from this receiver
+  bool online;
 
   ReceiverData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
-    : MacroData(_macro_idx, _id, addr), wasDown(false), lastSend(0), ledOffAt(0) {}
+    : MacroData(_macro_idx, _id, addr), wasDown(false), lastSend(0), ledOffAt(0),
+      lastSeen(0), online(false) {}
 };
 
-uint8_t nodesDone = 0;  // receivers that have confirmed their address this session
+uint8_t nodesDone = 0;
 ReceiverData receivers[MAX_NODES];
 
 // index in receivers[] of an id that is already set up this session, else -1
@@ -129,10 +133,11 @@ void memWrite(int line, const MemoryData &d) {
   EEPROM.put(line * (int)sizeof(MemoryData), d);
 }
 
-// Format the table the first time this sketch runs on a chip
-void memInit() {
-  if (EEPROM.read(EEPROM_MAGIC_ADDR) != EEPROM_MAGIC) {
-    Serial.println("EEPROM not formatted, clearing mapping table");
+// Format the table the first time this sketch runs on a chip (or always, if force = true)
+void memInit(bool force = false) {
+  if (force || EEPROM.read(EEPROM_MAGIC_ADDR) != EEPROM_MAGIC) {
+    Serial.println(force ? "Clearing mapping table (reset button)"
+                         : "EEPROM not formatted, clearing mapping table");
     for (int i = 0; i < MEM_LINES; i++) {
       memWrite(i, MemoryData());
     }
@@ -216,6 +221,8 @@ void memPrint() {
 // On startup initialize free lora addrs and macro indices, reserve those already in memory
 void InitSets() {
   memInit();
+  unassigned_lora_addrs.size = 0;   // start from empty so this can also run after a reset
+  unassigned_macro_idx.size = 0;
   for (int i = 2; i < 9; i++) {
     unassigned_lora_addrs.insert(i);
   }
@@ -234,6 +241,7 @@ void InitSets() {
 }
 
 //------------------------------------LoRa serial------------------------------------
+
 // Receive buffer shared by loop() and waitOK() to avoid data getting cut in half
 String rxBuf;
 bool readLine(String &out) {
@@ -298,12 +306,53 @@ void blinkLed(uint8_t pin) {
   }
 }
 
+// Any message from a paired receiver proves it is alive
+void markSeen(uint8_t s) {
+  ReceiverData &r = receivers[s];
+  if (!r.online) {
+    Serial.println("[TX] Receiver " + String(r.id) + " back online");
+    digitalWrite(LED_PINS[r.macro_idx], LOW);   // stop the offline blink
+    r.ledOffAt = 0;
+  }
+  r.online = true;
+  r.lastSeen = millis();
+}
+
 void handleMessage(uint16_t from, const String &data) {
-  // receiver acknowledged a button press: light that receiver's LED here
+  // heartbeat: HB:<id>
+  if (data.startsWith("HB:")) {
+    uint16_t hbId = data.substring(3).toInt();
+    int slot = findActive(hbId);
+    if (slot >= 0 && receivers[slot].lora_addr == from) {
+      markSeen(slot);
+      return;
+    }
+
+    // Not paired this session but in EEPROM at same address, add it to active receivers list
+    int line = (slot < 0) ? memFind(hbId) : -1;
+    if (line >= 0 && memRead(line).lora_addr == from && nodesDone < MAX_NODES && pendingId != hbId) {
+      MemoryData d = memRead(line);
+      receivers[nodesDone] = ReceiverData(d.macro_idx, d.id, d.lora_addr);
+      receivers[nodesDone].online = true;
+      receivers[nodesDone].lastSeen = millis();
+      nodesDone++;
+      memTouch(line);
+      Serial.println("[TX] Re-adopted receiver " + String(hbId) + " at address " + String(from));
+      return;
+    }
+
+    // Unknown receiver (e.g. table was wiped and it missed the RESET): make it re-pair
+    Serial.println("[TX] Heartbeat from unknown receiver " + String(hbId) + ", sending RESET");
+    sendTo(from, "RESET");
+    return;
+  }
+
+  // receiver acknowledged button press
   if (data.startsWith("T:")) {
     uint16_t recId = data.substring(2).toInt();
     for (uint8_t i = 0; i < nodesDone; i++) {
       if (receivers[i].id == recId) {
+        markSeen(i);
         digitalWrite(LED_PINS[receivers[i].macro_idx], HIGH);
         receivers[i].ledOffAt = millis() + LED_ON_MS;   // switched off in loop()
       }
@@ -370,6 +419,8 @@ void handleMessage(uint16_t from, const String &data) {
 
     uint8_t s = (slot >= 0) ? slot : nodesDone;
     receivers[s] = ReceiverData(info.macro_idx, pendingId, pendingAddr);
+    receivers[s].online = true;
+    receivers[s].lastSeen = millis();
     if (slot < 0) nodesDone++;
 
     blinkLed(LED_PINS[receivers[s].macro_idx]);
@@ -381,6 +432,35 @@ void handleMessage(uint16_t from, const String &data) {
       Serial.println("All " + String(MAX_NODES) + " receivers set up");
     }
   }
+}
+
+// Tell all possible receivers to re-pair
+void resetAll() {
+  Serial.println("[TX] Transmitter reset: notifying receivers");
+
+  // collect every address a receiver could be listening on: active ones + ones saved in EEPROM
+  IntSet addrs;
+  for (uint8_t i = 0; i < nodesDone; i++) addrs.insert(receivers[i].lora_addr);
+  for (int i = 0; i < MEM_LINES; i++) {
+    MemoryData d = memRead(i);
+    if (d.isValid()) addrs.insert(d.lora_addr);
+  }
+  for (int i = 0; i < addrs.size; i++) sendTo(addrs.values[i], "RESET");
+
+  // a receiver in the middle of pairing sits on the temporary address
+  if (pendingId != 0) sendTo(TEMP_ADDR, "RESET");
+
+  // forget everything on this side
+  memInit(true);
+  for (uint8_t i = 0; i < MAX_NODES; i++) {
+    digitalWrite(LED_PINS[i], LOW);
+    receivers[i] = ReceiverData();
+  }
+  nodesDone = 0;
+  pendingId = 0;
+  heldCount = 0;      // drop queued messages from receivers that no longer exist
+  InitSets();         // rebuild the free address and macro pools
+  Serial.println("[TX] Reset done, waiting for receivers to re-pair");
 }
 
 void processLine(const String &line) {
@@ -404,6 +484,11 @@ void setup() {
  
   pinMode(LORA_RST_PIN, OUTPUT);
   digitalWrite(LORA_RST_PIN, HIGH);   // keep module out of reset
+#if BTN_ACTIVE_LOW
+  pinMode(TRANSMITTER_RST_PIN, INPUT_PULLUP);
+#else
+  pinMode(TRANSMITTER_RST_PIN, INPUT);   // same wiring as the other buttons (3.3V + pull-down)
+#endif
   for (uint8_t i = 0; i < MAX_NODES; i++) {
     pinMode(LED_PINS[i], OUTPUT);
     digitalWrite(LED_PINS[i], LOW);
@@ -427,11 +512,25 @@ void setup() {
 }
 
 void loop() {
-  // turn off receiver-acknowledge LEDs when their time is up
+  // per-receiver status: heartbeat timeout, offline blink, acknowledge LED off
+  uint32_t nowMs = millis();
   for (uint8_t i = 0; i < nodesDone; i++) {
-    if (receivers[i].ledOffAt && (long)(millis() - receivers[i].ledOffAt) >= 0) {
-      digitalWrite(LED_PINS[receivers[i].macro_idx], LOW);
-      receivers[i].ledOffAt = 0;
+    ReceiverData &r = receivers[i];
+    uint8_t led = LED_PINS[r.macro_idx];
+
+    if (r.online && nowMs - r.lastSeen > HB_TIMEOUT) {
+      r.online = false;
+      r.ledOffAt = 0;
+      Serial.println("[TX] Receiver " + String(r.id) + " OFFLINE (no heartbeat for " +
+                     String(HB_TIMEOUT / 1000) + " s)");
+    }
+    if (!r.online) {
+      digitalWrite(led, (nowMs / 500) % 2 ? HIGH : LOW);   // slow blink = offline
+      continue;
+    }
+    if (r.ledOffAt && (long)(nowMs - r.ledOffAt) >= 0) {
+      digitalWrite(led, LOW);
+      r.ledOffAt = 0;
     }
   }
 
@@ -454,6 +553,25 @@ void loop() {
     // give back an address that was taken from the pool for this attempt
     if (pendingAddrIsNew) unassigned_lora_addrs.insert(pendingAddr);
     pendingId = 0;
+  }
+
+  // transmitter reset button: act once per press, after it has been stable for RST_DEBOUNCE ms
+  {
+    const uint16_t RST_DEBOUNCE = 50;
+    static bool lastRaw = false, handled = false;
+    static uint32_t changedAt = 0;
+#if BTN_ACTIVE_LOW
+    bool raw = !digitalRead(TRANSMITTER_RST_PIN);
+#else
+    bool raw = digitalRead(TRANSMITTER_RST_PIN);
+#endif
+    if (raw != lastRaw) { lastRaw = raw; changedAt = millis(); }
+    if (!raw) handled = false;                                   
+    else if (!handled && millis() - changedAt >= RST_DEBOUNCE) {
+      handled = true;
+      resetAll();
+      return;
+    }
   }
 
   // buttons: send one "T" per press (edge detect + lockout)
