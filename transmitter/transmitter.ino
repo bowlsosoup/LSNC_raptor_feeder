@@ -1,20 +1,22 @@
 //------------------------------------transmitter------------------------------------
-#include <SoftwareSerial.h>
 #include <EEPROM.h>
 
-#define RECEIVERS_RST_PIN 2
-#define LORA_RST_PIN 5
-#define btn_0 6
-#define btn_1 7
-#define btn_2 8
-#define btn_3 9
+#define RECEIVERS_RST_PIN D2
+#define LORA_RST_PIN D5
+#define btn_0 D6
+#define btn_1 D7
+#define btn_2 D8
+#define btn_3 D9
 
-#define led_0 17   // A3
-#define led_1 16   // A2
-#define led_2 15   // A1
-#define led_3 14   // A0
+#define led_0 A3
+#define led_1 A2
+#define led_2 A1
+#define led_3 A0
 
-// 0 = buttons wired to 5V with external pull-downs (pressed = HIGH)
+#define LORA_RX_PIN D3   // to LoRa TXD
+#define LORA_TX_PIN D4   // to LoRa RXD
+
+// 0 = buttons wired to 3.3V (esp32 nano digital pins not tolerant with 5v) with external pull-downs (pressed = HIGH)
 // 1 = buttons wired to GND (internal pull-ups, pressed = LOW)
 #define BTN_ACTIVE_LOW 0
 
@@ -53,8 +55,7 @@ struct IntSet {
 
 IntSet unassigned_lora_addrs;
 IntSet unassigned_macro_idx;
-
-SoftwareSerial LoRa(3, 4);  // D3 = RX (to LoRa TXD), D4 = TX (to LoRa RXD)
+HardwareSerial &LoRa = Serial1;
 
 const uint16_t TRANS_ADDR   = 1;
 const uint16_t TEMP_ADDR    = 9;    // temporary address unassigned receivers sit on
@@ -111,6 +112,12 @@ int findActive(uint16_t id) {
 #define MEM_LINES 4
 #define EEPROM_MAGIC 0xA5  // arbitrary value set as a marker byte
 const int EEPROM_MAGIC_ADDR = MEM_LINES * sizeof(MemoryData);  // byte right after the table
+const int EEPROM_SIZE = EEPROM_MAGIC_ADDR + 1;                 // ESP32: bytes to reserve in flash
+
+// ESP32: "EEPROM" is a RAM copy of a flash area. Commit changes to avoid losing on reboot
+void memCommit() {
+  if (!EEPROM.commit()) Serial.println("[warn] EEPROM commit failed");
+}
 
 MemoryData memRead(int line) {
   MemoryData d;
@@ -126,10 +133,12 @@ void memWrite(int line, const MemoryData &d) {
 void memInit() {
   if (EEPROM.read(EEPROM_MAGIC_ADDR) != EEPROM_MAGIC) {
     Serial.println("EEPROM not formatted, clearing mapping table");
-    for (int i = 0; i < MEM_LINES; i++) memWrite(i, MemoryData());
-
+    for (int i = 0; i < MEM_LINES; i++) {
+      memWrite(i, MemoryData());
+    }
     // write marker byte at end of EEPROM cache
     EEPROM.write(EEPROM_MAGIC_ADDR, EEPROM_MAGIC);
+    memCommit();
   }
 }
 
@@ -171,6 +180,7 @@ void memTouch(int line) {
     else if (d.lru < 0xFFFF) d.lru++;
     memWrite(i, d);
   }
+  memCommit();
 }
 
 // Store a new mapping, evicting the LRU line if needed. Returns stored data (macro_idx may change on eviction)
@@ -224,7 +234,6 @@ void InitSets() {
 }
 
 //------------------------------------LoRa serial------------------------------------
-
 // Receive buffer shared by loop() and waitOK() to avoid data getting cut in half
 String rxBuf;
 bool readLine(String &out) {
@@ -387,8 +396,12 @@ void processLine(const String &line) {
 
 void setup() {
   Serial.begin(115200);
-  LoRa.begin(9600);  // check AT+IPR=9600 thru monitor sends +IPR=9600 back
-
+  delay(1500);
+  LoRa.begin(9600, SERIAL_8N1, LORA_RX_PIN, LORA_TX_PIN);  // check AT+IPR=9600 thru monitor sends +IPR=9600 back
+  
+  // ESP32: must reserve the EEPROM area before any EEPROM.get/put
+  if (!EEPROM.begin(EEPROM_SIZE)) Serial.println("[err] EEPROM.begin failed");
+ 
   pinMode(LORA_RST_PIN, OUTPUT);
   digitalWrite(LORA_RST_PIN, HIGH);   // keep module out of reset
   for (uint8_t i = 0; i < MAX_NODES; i++) {
