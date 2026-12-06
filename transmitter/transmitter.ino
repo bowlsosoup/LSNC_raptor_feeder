@@ -4,7 +4,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <time.h>
-#include "arduino_secrets.h"   // SECRET_SSID, EAP_IDENTITY, EAP_USERNAME, EAP_PASSWORD, CALENDAR_URL
+#include "arduino_secrets.h"   // NETWORK_SSID, NETWORK_PASSWORD, CALENDAR_URL
 
 #define TRANSMITTER_RST_PIN D2   // press: wipe pairings + tell receivers to re-pair
 #define LORA_RST_PIN D5
@@ -653,7 +653,7 @@ void setup() {
   feedQueue = xQueueCreate(8, sizeof(FeedReq));
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(SECRET_SSID, WPA2_AUTH_PEAP, EAP_IDENTITY, EAP_USERNAME, EAP_PASSWORD);
+  WiFi.begin(NETWORK_SSID, NETWORK_PASSWORD);
   xTaskCreatePinnedToCore(calendarTask, "calendar", 12288, nullptr, 1, nullptr, 0);  // core 0, loop() is on core 1
 
   Serial.println("Transmitter ready");
