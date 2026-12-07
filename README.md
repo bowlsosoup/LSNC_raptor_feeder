@@ -44,7 +44,7 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 - Remote-controlled dispensing over 1000 ft in line of sight usage
 - Rated for IP insert weather proofing
-- Battery life of [insert] hours
+- Battery life of 200+ hours
 - 8 sections for raptor food
 - Up to 4 different dispensers per remote
 
@@ -89,7 +89,7 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 **3D printed parts:** STL files are in [`/hardware/stl`](hardware/stl). [Print settings: material, layer height, infill, supports.]
 
-> 💡 *Tip: [Any advice on alternatives, substitutions, or things to avoid.]*
+> 💡 *Tip: This cost includes every possible part that can be added to the system. In many cases, every part isn't necessarily needed, such as heaters and temperature sensors, or even a battery if the goal is an in place feeder*
 
 ---
 
