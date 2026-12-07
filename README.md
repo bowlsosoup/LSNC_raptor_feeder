@@ -3,7 +3,7 @@
 > "A remote-controlled feeder that allows you to dispense up to 8 mice, from a distance of 100+ feet."
 
 <!-- PHOTO: Hero shot. Finished project, ideally in use. -->
-![Hero image](images/hero.jpg)
+<img width="480" height="598" alt="image" src="https://github.com/user-attachments/assets/6bebf957-e9bc-4bdf-ae94-0f3524422e9d" />
 
 ---
 
