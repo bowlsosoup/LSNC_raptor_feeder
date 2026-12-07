@@ -53,10 +53,10 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 ## 🎬 Demo
 
 <!-- PHOTO/GIF: Feeder in action -->
-[![Demo GIF](images/demo.gif)](https://drive.google.com/file/d/1ei4SLmIFXD38bDjMROuv0fFyxVU0Frxk/view?usp=sharing)
+
 
 <!-- VIDEO: Link to a YouTube/Vimeo demo if you have one -->
-[▶️ Watch the full demo video]([VIDEO LINK])
+[▶️ Watch the full demo video]((https://drive.google.com/file/d/1ei4SLmIFXD38bDjMROuv0fFyxVU0Frxk/view?usp=sharing))
 
 ---
 
