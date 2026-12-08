@@ -11,7 +11,7 @@ void setup() {
   // 3. Change Lora.begin(...) to use Lora.begin(9600,...)
   // 4. Upload code again
   // 5. Type AT into Serial Monitor. If you see +OK (w/ serial monitor at 115200 baud and NL & CR on), you're all set
-  LoRa.begin(9600, SERIAL_8N1, LORA_RX_PIN, LORA_TX_PIN);
+  LoRa.begin(115200, SERIAL_8N1, LORA_RX_PIN, LORA_TX_PIN);
 }
 
 void loop() {
