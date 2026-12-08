@@ -60,22 +60,9 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 ---
 
-## 🧾 Bill of Materials
+## 🧾 Bill of Materials, Where to Buy, and Cost
 
 (https://docs.google.com/spreadsheets/d/1cd1d8BMNd9ekuZfR_bCg_9nDpdrk9cnt8nXRlTqUw28/edit?usp=sharing)
-
----
-
-## 🛒 Where to Buy Parts
-
-| Part | Supplier | Link |
-|------|----------|------|
-| [Microcontroller] | [Adafruit / SparkFun / Amazon] | [Link] |
-| [Servo / motor] | [Supplier] | [Link] |
-| [Remote / receiver] | [Supplier] | [Link] |
-| [Battery] | [Supplier] | [Link] |
-| [Enclosure materials] | [Supplier] | [Link] |
-| [Hardware / fasteners] | [Supplier] | [Link] |
 
 **3D printed parts:** STL files are in [`/hardware/stl`](hardware/stl). [Print settings: material, layer height, infill, supports.]
 
@@ -83,13 +70,12 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 ---
 
-## 🧰 Tools Required
+## 🧰 Tools Required for Electronics
 
 - [Soldering iron]
 - [3D printer (optional)]
 - [Screwdrivers / hex keys]
 - [Wire strippers]
-- [Other]
 
 ---
 
