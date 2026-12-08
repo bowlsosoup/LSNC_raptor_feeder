@@ -13,18 +13,9 @@
 - [Features](#-features)
 - [Demo](#-demo)
 - [Bill of Materials](#-bill-of-materials)
-- [Where to Buy Parts](#-where-to-buy-parts)
-- [Tools Required](#-tools-required)
-- [Build Instructions](#-build-instructions)
-- [Wiring](#-wiring)
 - [Software and Firmware](#-software-and-firmware)
 - [Usage](#-usage)
-- [Safety and Animal Welfare](#-safety-and-animal-welfare)
-- [Troubleshooting](#-troubleshooting)
-- [Roadmap](#-roadmap)
-- [Contributing](#-contributing)
-- [License](#-license)
-- [Acknowledgments](#-acknowledgments)
+
 
 ---
 
