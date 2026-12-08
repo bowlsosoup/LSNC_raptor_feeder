@@ -81,10 +81,6 @@ const char*    TZ_INFO         = "EST5EDT,M3.2.0,M11.1.0";  // US Eastern, switc
 const uint8_t BTN_PINS[MAX_NODES] = {btn_1, btn_2, btn_3, btn_4};
 const uint8_t LED_PINS[MAX_NODES] = {led_1, led_2, led_3, led_4};
 
-bool validButton(int b) { return b >= 1 && b <= MAX_NODES; }
-uint8_t btnPin(uint8_t b) { return BTN_PINS[b - 1]; }
-uint8_t ledPin(uint8_t b) { return LED_PINS[b - 1]; }
-
 //------------------------------------data types------------------------------------
 struct MacroData {
   uint8_t button;      // 1-4, 0 = not assigned
@@ -103,7 +99,7 @@ struct MemoryData : public MacroData {
   MemoryData(uint8_t _button = 0, uint16_t _id = 0, uint16_t addr = 9)
     : MacroData(_button, _id, addr), valid(0), lru(0) {}
 
-  bool isValid() const { return valid == 1 && validButton(button); }
+  bool isValid() const { return valid == 1 && button >= 1 && button <= MAX_NODES; }
 };
 
 struct ReceiverData : public MacroData {
@@ -125,6 +121,10 @@ struct FeedReq {
 
 uint8_t nodesDone = 0;
 ReceiverData receivers[MAX_NODES];
+
+bool validButton(int b) { return b >= 1 && b <= MAX_NODES; }
+uint8_t btnPin(uint8_t b) { return BTN_PINS[b - 1]; }
+uint8_t ledPin(uint8_t b) { return LED_PINS[b - 1]; }
 
 // index in receivers[] of an id that is already set up this session, else -1
 int findActive(uint16_t id) {
@@ -570,8 +570,7 @@ void queueCurrentFeedings(const String &body, uint32_t now) {
     uint32_t end   = strtoul(ln.substring(s1 + 1, s2).c_str(), nullptr, 10);
     if (end < start + CAL_MIN_WINDOW) end = start + CAL_MIN_WINDOW;  // don't miss short events between polls
     if (now < start || now >= end) continue;                           // not happening now
-
-    // "1,3" -> buttons 1 and 3, used as-is (calendar and transmitter both count from 1)
+    
     String buttons = ln.substring(s2 + 1);
     for (unsigned i = 0; i < buttons.length(); i++) {
       int b = buttons[i] - '0';
