@@ -6,17 +6,18 @@
 #include <time.h>
 #include "arduino_secrets.h"   // NETWORK_SSID, NETWORK_PASSWORD, CALENDAR_URL
 
+// Buttons and LEDs are numbered 1-4, the same numbers used in the calendar event descriptions
 #define TRANSMITTER_RST_PIN D2   // press: wipe pairings + tell receivers to re-pair
 #define LORA_RST_PIN D5
-#define btn_0 D6
-#define btn_1 D7
-#define btn_2 D8
-#define btn_3 D9
+#define btn_1 D6
+#define btn_2 D7
+#define btn_3 D8
+#define btn_4 D9
 
-#define led_0 A3
-#define led_1 A2
-#define led_2 A1
-#define led_3 A0
+#define led_1 A3
+#define led_2 A2
+#define led_3 A1
+#define led_4 A0
 
 #define LORA_RX_PIN D3   // to LoRa TXD
 #define LORA_TX_PIN D4   // to LoRa RXD
@@ -59,12 +60,12 @@ struct IntSet {
 };
 
 IntSet unassigned_lora_addrs;
-IntSet unassigned_macro_idx;
+IntSet unassigned_buttons;
 HardwareSerial &LoRa = Serial1;
 
 const uint16_t TRANS_ADDR   = 1;
 const uint16_t TEMP_ADDR    = 9;    // temporary address unassigned receivers sit on
-const uint8_t  MAX_NODES    = 4;
+const uint8_t  MAX_NODES    = 4;    // buttons 1..MAX_NODES
 const uint16_t ACK_TIMEOUT  = 3000;
 const uint16_t SEND_LOCKOUT = 750;  // min ms between presses sent per button
 const uint16_t LED_ON_MS    = 1000;
@@ -76,17 +77,22 @@ const uint32_t CAL_MIN_WINDOW  = 120;     // s: treat very short events as at le
 const char*    NTP_SERVER      = "pool.ntp.org";
 const char*    TZ_INFO         = "EST5EDT,M3.2.0,M11.1.0";  // US Eastern, switches DST automatically
 
-const uint8_t BTN_PINS[MAX_NODES] = {btn_0, btn_1, btn_2, btn_3};
-const uint8_t LED_PINS[MAX_NODES] = {led_0, led_1, led_2, led_3};
+// Pin tables: index 0 holds button/LED 1. Use btnPin()/ledPin() with a button number 1-4
+const uint8_t BTN_PINS[MAX_NODES] = {btn_1, btn_2, btn_3, btn_4};
+const uint8_t LED_PINS[MAX_NODES] = {led_1, led_2, led_3, led_4};
+
+bool validButton(int b) { return b >= 1 && b <= MAX_NODES; }
+uint8_t btnPin(uint8_t b) { return BTN_PINS[b - 1]; }
+uint8_t ledPin(uint8_t b) { return LED_PINS[b - 1]; }
 
 //------------------------------------data types------------------------------------
 struct MacroData {
-  uint8_t macro_idx;
+  uint8_t button;      // 1-4, 0 = not assigned
   uint16_t id;
   uint16_t lora_addr;
 
-  MacroData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
-    : macro_idx(_macro_idx), id(_id), lora_addr(addr) {}
+  MacroData(uint8_t _button = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : button(_button), id(_id), lora_addr(addr) {}
 };
 
 // One line of the EEPROM cache
@@ -94,10 +100,10 @@ struct MemoryData : public MacroData {
   uint8_t valid;   // 1 = line in use
   uint32_t lru;    // age: 0 = most recently used, bigger = older
 
-  MemoryData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
-    : MacroData(_macro_idx, _id, addr), valid(0), lru(0) {}
+  MemoryData(uint8_t _button = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : MacroData(_button, _id, addr), valid(0), lru(0) {}
 
-  bool isValid() const { return valid == 1; }
+  bool isValid() const { return valid == 1 && validButton(button); }
 };
 
 struct ReceiverData : public MacroData {
@@ -107,14 +113,14 @@ struct ReceiverData : public MacroData {
   uint32_t lastSeen;   // millis() of the last message heard from this receiver
   bool online;
 
-  ReceiverData(uint8_t _macro_idx = 0, uint16_t _id = 0, uint16_t addr = 9)
-    : MacroData(_macro_idx, _id, addr), wasDown(false), lastSend(0), ledOffAt(0),
+  ReceiverData(uint8_t _button = 0, uint16_t _id = 0, uint16_t addr = 9)
+    : MacroData(_button, _id, addr), wasDown(false), lastSend(0), ledOffAt(0),
       lastSeen(0), online(false) {}
 };
 
 struct FeedReq {
-  uint32_t start;   // event start (epoch seconds): with slot, identifies one feeding
-  uint8_t slot;     // 0-3 = macro_idx = button/LED 1-4
+  uint32_t start;   // event start (epoch seconds): with button, identifies one feeding
+  uint8_t button;   // 1-4, same number as in the calendar description
 };
 
 uint8_t nodesDone = 0;
@@ -130,7 +136,9 @@ int findActive(uint16_t id) {
 
 //------------------------------------EEPROM cache------------------------------------
 #define MEM_LINES 4
-#define EEPROM_MAGIC 0xA5  // arbitrary value set as a marker byte
+// Marker byte. Changed from 0xA5 when buttons became 1-based, so a table saved
+// with the old 0-3 numbering is cleared once and receivers re-pair automatically
+#define EEPROM_MAGIC 0xA6
 const int EEPROM_MAGIC_ADDR = MEM_LINES * sizeof(MemoryData);  // byte right after the table
 const int EEPROM_SIZE = EEPROM_MAGIC_ADDR + 1;                 // ESP32: bytes to reserve in flash
 
@@ -204,7 +212,7 @@ void memTouch(int line) {
   memCommit();
 }
 
-// Store a new mapping, evicting the LRU line if needed. Returns stored data (macro_idx may change on eviction)
+// Store a new mapping, evicting the LRU line if needed. Returns stored data (button may change on eviction)
 // valid == 0 on failure.
 MemoryData memAdd(MemoryData nd) {
   int line = memFreeLine();
@@ -212,7 +220,7 @@ MemoryData memAdd(MemoryData nd) {
     line = memLRULine();
     if (line < 0) return MemoryData();
     MemoryData ev = memRead(line);
-    nd.macro_idx = ev.macro_idx;
+    nd.button = ev.button;
     unassigned_lora_addrs.insert(ev.lora_addr);
     Serial.println("Evicted id " + String(ev.id) + " from line " + String(line));
   }
@@ -228,29 +236,30 @@ void memPrint() {
   for (int i = 0; i < MEM_LINES; i++) {
     MemoryData d = memRead(i);
     Serial.println("line " + String(i) + (d.isValid() ? "" : " (empty)") +
-                   ": id = " + String(d.id) + " macro_idx = " + String(d.macro_idx) +
+                   ": id = " + String(d.id) + " button = " + String(d.button) +
                    " lora addr = " + String(d.lora_addr) + " age = " + String(d.lru));
   }
   Serial.println("---");
 }
 
-// On startup initialize free lora addrs and macro indices, reserve those already in memory
+// On startup initialize free lora addrs and buttons, reserve those already in memory
 void InitSets() {
   memInit();
   unassigned_lora_addrs.size = 0;   // start from empty so this can also run after a reset
-  unassigned_macro_idx.size = 0;
+  unassigned_buttons.size = 0;
   for (int i = 2; i < 9; i++) {
     unassigned_lora_addrs.insert(i);
   }
-  for (int i = 0; i < MAX_NODES; i++) {
-    unassigned_macro_idx.insert(i);
+  // inserted high to low so pop() hands out button 1 first
+  for (int b = MAX_NODES; b >= 1; b--) {
+    unassigned_buttons.insert(b);
   }
 
   for (int i = 0; i < MEM_LINES; i++) {
     MemoryData d = memRead(i);
     if (d.isValid()) {
       unassigned_lora_addrs.remove(d.lora_addr);
-      unassigned_macro_idx.remove(d.macro_idx);
+      unassigned_buttons.remove(d.button);
     }
   }
   memPrint();
@@ -326,7 +335,7 @@ void markSeen(uint8_t s) {
   ReceiverData &r = receivers[s];
   if (!r.online) {
     Serial.println("[TX] Receiver " + String(r.id) + " back online");
-    digitalWrite(LED_PINS[r.macro_idx], LOW);   // stop the offline blink
+    digitalWrite(ledPin(r.button), LOW);   // stop the offline blink
     r.ledOffAt = 0;
   }
   r.online = true;
@@ -347,12 +356,13 @@ void handleMessage(uint16_t from, const String &data) {
     int line = (slot < 0) ? memFind(hbId) : -1;
     if (line >= 0 && memRead(line).lora_addr == from && nodesDone < MAX_NODES && pendingId != hbId) {
       MemoryData d = memRead(line);
-      receivers[nodesDone] = ReceiverData(d.macro_idx, d.id, d.lora_addr);
+      receivers[nodesDone] = ReceiverData(d.button, d.id, d.lora_addr);
       receivers[nodesDone].online = true;
       receivers[nodesDone].lastSeen = millis();
       nodesDone++;
       memTouch(line);
-      Serial.println("[TX] Re-adopted receiver " + String(hbId) + " at address " + String(from));
+      Serial.println("[TX] Re-adopted receiver " + String(hbId) + " at address " + String(from) +
+                     ", button " + String(d.button));
       return;
     }
 
@@ -368,7 +378,7 @@ void handleMessage(uint16_t from, const String &data) {
     for (uint8_t i = 0; i < nodesDone; i++) {
       if (receivers[i].id == recId) {
         markSeen(i);
-        digitalWrite(LED_PINS[receivers[i].macro_idx], HIGH);
+        digitalWrite(ledPin(receivers[i].button), HIGH);
         receivers[i].ledOffAt = millis() + LED_ON_MS;   // switched off in loop()
       }
     }
@@ -411,18 +421,18 @@ void handleMessage(uint16_t from, const String &data) {
     int line = memFind(pendingId);
     MacroData info;
 
-    if (line >= 0) {   // known id: reuse macro idx, mark as recently used
+    if (line >= 0) {   // known id: reuse its button, mark as recently used
       Serial.println("Found id " + String(pendingId) + " in EEPROM");
       info = memRead(line);
       memTouch(line);
     } else {           // new id: store it (evicting if the table is full)
-      int macro_idx = 0;
-      // Take macro idx when a free line exists else reuse evicted macro idx
+      int button = 1;
+      // Take a free button when a free line exists, else memAdd reuses the evicted one
       if (memFreeLine() >= 0) {
-        macro_idx = unassigned_macro_idx.pop();
-        if (macro_idx < 0) macro_idx = 0;
+        button = unassigned_buttons.pop();
+        if (!validButton(button)) button = 1;
       }
-      MemoryData stored = memAdd(MemoryData(macro_idx, pendingId, pendingAddr));
+      MemoryData stored = memAdd(MemoryData(button, pendingId, pendingAddr));
       if (!stored.isValid()) {
         Serial.println("[TX] Could not store id " + String(pendingId));
         if (pendingAddrIsNew) unassigned_lora_addrs.insert(pendingAddr);
@@ -433,14 +443,14 @@ void handleMessage(uint16_t from, const String &data) {
     }
 
     uint8_t s = (slot >= 0) ? slot : nodesDone;
-    receivers[s] = ReceiverData(info.macro_idx, pendingId, pendingAddr);
+    receivers[s] = ReceiverData(info.button, pendingId, pendingAddr);
     receivers[s].online = true;
     receivers[s].lastSeen = millis();
     if (slot < 0) nodesDone++;
 
-    blinkLed(LED_PINS[receivers[s].macro_idx]);
+    blinkLed(ledPin(receivers[s].button));
     Serial.println("Receiver " + String(pendingId) + " confirmed at address " +
-                   String(receivers[s].lora_addr) + ", macro " + String(receivers[s].macro_idx));
+                   String(receivers[s].lora_addr) + ", button " + String(receivers[s].button));
     memPrint();
     pendingId = 0;   // handshake finished
     if (nodesDone == MAX_NODES) {
@@ -467,14 +477,12 @@ void resetAll() {
 
   // forget everything on this side
   memInit(true);
-  for (uint8_t i = 0; i < MAX_NODES; i++) {
-    digitalWrite(LED_PINS[i], LOW);
-    receivers[i] = ReceiverData();
-  }
+  for (uint8_t b = 1; b <= MAX_NODES; b++) digitalWrite(ledPin(b), LOW);
+  for (uint8_t i = 0; i < MAX_NODES; i++) receivers[i] = ReceiverData();
   nodesDone = 0;
   pendingId = 0;
   heldCount = 0;      // drop queued messages from receivers that no longer exist
-  InitSets();         // rebuild the free address and macro pools
+  InitSets();         // rebuild the free address and button pools
   Serial.println("[TX] Reset done, waiting for receivers to re-pair");
 }
 
@@ -488,7 +496,7 @@ uint8_t firedCount = 0, firedNext = 0;
 // Feedings already sent ensure one event triggers only once
 bool alreadyFired(const FeedReq &r) {
   for (uint8_t i = 0; i < firedCount; i++) {
-    if (fired[i].start == r.start && fired[i].slot == r.slot) return true;
+    if (fired[i].start == r.start && fired[i].button == r.button) return true;
   }
   return false;
 }
@@ -500,10 +508,10 @@ void recordFired(const FeedReq &r) {
   if (firedCount < FIRED_MAX) firedCount++;
 }
 
-// Find receiver on a given button slot, else -1
-int findBySlot(uint8_t slot) {
+// Find receiver on a given button (1-4), else -1
+int findByButton(uint8_t button) {
   for (uint8_t i = 0; i < nodesDone; i++) {
-    if (receivers[i].macro_idx == slot) return i;
+    if (receivers[i].button == button) return i;
   }
   return -1;
 }
@@ -511,16 +519,16 @@ int findBySlot(uint8_t slot) {
 // Send the feeding, unless it was already sent
 void handleFeed(const FeedReq &r) {
   if (alreadyFired(r)) return;
-  int s = findBySlot(r.slot);
+  int s = findByButton(r.button);
   if (s < 0) {
-    Serial.println("[CAL] Feeding for button " + String(r.slot) + " but no receiver paired there, retrying next poll");
+    Serial.println("[CAL] Feeding for button " + String(r.button) + " but no receiver paired there, retrying next poll");
     return;
   }
   if (!receivers[s].online) {
-    Serial.println("[CAL] Feeding for button " + String(r.slot) + " but receiver " + String(receivers[s].id) + " is offline, retrying next poll");
+    Serial.println("[CAL] Feeding for button " + String(r.button) + " but receiver " + String(receivers[s].id) + " is offline, retrying next poll");
     return;
   }
-  Serial.println("[CAL] Scheduled feeding on button " + String(r.slot) + ", receiver " + String(receivers[s].id));
+  Serial.println("[CAL] Scheduled feeding on button " + String(r.button) + ", receiver " + String(receivers[s].id));
   if (sendTo(receivers[s].lora_addr, "T")) recordFired(r);   // if the module refused, retry next poll
 }
 
@@ -563,11 +571,12 @@ void queueCurrentFeedings(const String &body, uint32_t now) {
     if (end < start + CAL_MIN_WINDOW) end = start + CAL_MIN_WINDOW;  // don't miss short events between polls
     if (now < start || now >= end) continue;                           // not happening now
 
+    // "1,3" -> buttons 1 and 3, used as-is (calendar and transmitter both count from 1)
     String buttons = ln.substring(s2 + 1);
     for (unsigned i = 0; i < buttons.length(); i++) {
-      char c = buttons[i];
-      if (c < '1' || c > '4') continue;
-      FeedReq r = { start, (uint8_t)(c - '0') };
+      int b = buttons[i] - '0';
+      if (!validButton(b)) continue;
+      FeedReq r = { start, (uint8_t)b };
       xQueueSend(feedQueue, &r, 0);   // queue full: dropped, comes back on the next poll
     }
   }
@@ -618,10 +627,10 @@ void setup() {
   Serial.begin(115200);
   delay(1500);
   LoRa.begin(9600, SERIAL_8N1, LORA_RX_PIN, LORA_TX_PIN);  // check AT+IPR=9600 thru monitor sends +IPR=9600 back
-  
+
   // ESP32: must reserve the EEPROM area before any EEPROM.get/put
   if (!EEPROM.begin(EEPROM_SIZE)) Serial.println("[err] EEPROM.begin failed");
- 
+
   pinMode(LORA_RST_PIN, OUTPUT);
   digitalWrite(LORA_RST_PIN, HIGH);   // keep module out of reset
 #if BTN_ACTIVE_LOW
@@ -629,13 +638,13 @@ void setup() {
 #else
   pinMode(TRANSMITTER_RST_PIN, INPUT);   // same wiring as the other buttons (3.3V + pull-down)
 #endif
-  for (uint8_t i = 0; i < MAX_NODES; i++) {
-    pinMode(LED_PINS[i], OUTPUT);
-    digitalWrite(LED_PINS[i], LOW);
+  for (uint8_t b = 1; b <= MAX_NODES; b++) {
+    pinMode(ledPin(b), OUTPUT);
+    digitalWrite(ledPin(b), LOW);
 #if BTN_ACTIVE_LOW
-    pinMode(BTN_PINS[i], INPUT_PULLUP);
+    pinMode(btnPin(b), INPUT_PULLUP);
 #else
-    pinMode(BTN_PINS[i], INPUT);
+    pinMode(btnPin(b), INPUT);
 #endif
   }
 
@@ -664,13 +673,13 @@ void loop() {
   uint32_t nowMs = millis();
   for (uint8_t i = 0; i < nodesDone; i++) {
     ReceiverData &r = receivers[i];
-    uint8_t led = LED_PINS[r.macro_idx];
+    uint8_t led = ledPin(r.button);
 
     if (r.online && nowMs - r.lastSeen > HB_TIMEOUT) {
       r.online = false;
       r.ledOffAt = 0;
-      Serial.println("[TX] Receiver " + String(r.id) + " OFFLINE (no heartbeat for " +
-                     String(HB_TIMEOUT / 1000) + " s)");
+      Serial.println("[TX] Receiver " + String(r.id) + " on button " + String(r.button) +
+                     " OFFLINE (no heartbeat for " + String(HB_TIMEOUT / 1000) + " s)");
     }
     if (!r.online) {
       digitalWrite(led, (nowMs / 500) % 2 ? HIGH : LOW);   // slow blink = offline
@@ -718,7 +727,7 @@ void loop() {
     bool raw = digitalRead(TRANSMITTER_RST_PIN);
 #endif
     if (raw != lastRaw) { lastRaw = raw; changedAt = millis(); }
-    if (!raw) handled = false;                                   
+    if (!raw) handled = false;
     else if (!handled && millis() - changedAt >= RST_DEBOUNCE) {
       handled = true;
       resetAll();
@@ -728,16 +737,16 @@ void loop() {
 
   // buttons: send one "T" per press (edge detect + lockout)
   for (uint8_t i = 0; i < nodesDone; i++) {
-    uint8_t m = receivers[i].macro_idx;
+    uint8_t b = receivers[i].button;
 #if BTN_ACTIVE_LOW
-    bool down = !digitalRead(BTN_PINS[m]);
+    bool down = !digitalRead(btnPin(b));
 #else
-    bool down = digitalRead(BTN_PINS[m]);
+    bool down = digitalRead(btnPin(b));
 #endif
     uint32_t now = millis();
     if (down && !receivers[i].wasDown && now - receivers[i].lastSend >= SEND_LOCKOUT) {
       receivers[i].lastSend = now;
-      Serial.println("[TX] Button " + String(m) + " -> receiver at address " + String(receivers[i].lora_addr));
+      Serial.println("[TX] Button " + String(b) + " -> receiver at address " + String(receivers[i].lora_addr));
       sendTo(receivers[i].lora_addr, "T");
     }
     receivers[i].wasDown = down;
