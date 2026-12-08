@@ -62,17 +62,7 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 ## 🧾 Bill of Materials
 
-| # | Part | Qty | Approx. Cost | Notes |
-|---|------|-----|--------------|-------|
-| 1 | [Microcontroller] | 1 | $[0.00] | [Notes] |
-| 2 | [Servo / motor] | 1 | $[0.00] | [Notes] |
-| 3 | [Remote / receiver] | 1 | $[0.00] | [Notes] |
-| 4 | [Battery] | 1 | $[0.00] | [Notes] |
-| 5 | [Enclosure / housing] | 1 | $[0.00] | [Notes] |
-| 6 | [Food tray / hopper] | 1 | $[0.00] | [Notes] |
-| 7 | [Fasteners, wire, etc.] | - | $[0.00] | [Notes] |
-
-**Estimated total cost:** `$[TOTAL]`
+(https://docs.google.com/spreadsheets/d/1cd1d8BMNd9ekuZfR_bCg_9nDpdrk9cnt8nXRlTqUw28/edit?usp=sharing)
 
 ---
 
