@@ -60,7 +60,7 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 ---
 
-## 🧾 Bill of Materials, Where to Buy, and Cost
+## 🧾 Bill of Materials, Where to Buy, Cost, and Build Instructions for both the bucket and electronics linked.
 
 (https://docs.google.com/spreadsheets/d/1cd1d8BMNd9ekuZfR_bCg_9nDpdrk9cnt8nXRlTqUw28/edit?usp=sharing)
 
@@ -70,92 +70,18 @@ Rehabbers, wildlife researchers, and nature center employees can take advantage 
 
 ---
 
-## 🧰 Tools Required for Electronics
-
-- [Soldering iron]
-- [3D printer (optional)]
-- [Screwdrivers / hex keys]
-- [Wire strippers]
-
----
-
-## 🔨 Build Instructions
-
-### Step 1: [Prepare the housing]
-[Instructions.]
-
-<!-- PHOTO: Step 1 -->
-![Step 1](images/step-01.jpg)
-
-### Step 2: [Install the dispensing mechanism]
-[Instructions.]
-
-<!-- PHOTO: Step 2 -->
-![Step 2](images/step-02.jpg)
-
-### Step 3: [Wire the electronics]
-[Instructions.]
-
-<!-- PHOTO: Step 3 -->
-![Step 3](images/step-03.jpg)
-
-### Step 4: [Assemble and test]
-[Instructions.]
-
-<!-- PHOTO: Step 4 -->
-![Step 4](images/step-04.jpg)
-
-*(Add or remove steps as needed.)*
-
----
-
-## 🔌 Wiring
-
-<!-- PHOTO/DIAGRAM: Wiring diagram or schematic -->
-![Wiring diagram](images/wiring-diagram.png)
-
-| Component | Pin / Connection |
-|-----------|------------------|
-| [Servo signal] | [Pin X] |
-| [Receiver] | [Pin X] |
-| [Power] | [Pin X] |
-
----
 
 ## 💻 Software and Firmware
 
 ### Requirements
-- [Arduino IDE / PlatformIO / Python version]
-- [Libraries]
+- [Arduino IDE]
 
-### Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/[YOUR-USERNAME]/[REPO-NAME].git
-cd [REPO-NAME]
-
-# [Any install or build commands]
-```
-
-### Flashing the Firmware
-1. [Connect the board via USB]
-2. [Open `firmware/[FILE]`]
-3. [Select board and port]
-4. [Upload]
-
-### Configuration
-
-```cpp
-// Example config values
-#define [SETTING_1] [VALUE]
-#define [SETTING_2] [VALUE]
-```
+### Installation and Flashing the Firmware in linked sheet above
 
 ---
 
 ## 🎮 Usage
 
-1. [Power on the feeder.]
-2. [Pair or connect the remote.]
-3. [Load food into the
+1. Power on the feeder and remote, giving it a few seconds so that they can connect.
+2. Load food into the PVC cups and close the lid to the top.
+3. Press the button that corresponds to the bucket you want to dispense and watch it work!
