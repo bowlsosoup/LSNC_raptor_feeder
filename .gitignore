@@ -1,13 +1,3 @@
-# Arduino Compiled Output
-*.elf
-*.hex
-*.bin
-*.eep
-*.map
-*.lst
-*.lss
-*.sym
-
 # Arduino IDE Generated
 *.ino.aux
 *.ino.cpp
@@ -20,90 +10,12 @@
 *.ino.sym
 __pycache__/
 
-# Build Directories
-/build/
-/build-*/
-/build.tmp/
-/build.tmp-*/
-/Builds/
-/build_output/
-/dist/
-/output/
-/temp/
-
-# PlatformIO (if you use it)
-.pio/
-.pioenvs/
-.piolibdeps/
-.pio/build/
-.pio/libdeps/
-.pio/ide-data/
-
 # VS Code
 .vscode/
 .vscode/.browse.c_cpp.db*
 .vscode/c_cpp_properties.json
 .vscode/ipch/
 *.code-workspace
-
-# Eclipse / Arduino IDE 2.0
-.cproject
-.project
-.settings/
-.idea/
-*.iml
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-._*
-.Spotlight-V100
-.Trashes
-
-# Windows
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-$RECYCLE.BIN/
-*.cab
-*.msi
-*.msm
-*.msp
-
-# Linux
-*~
-.directory
-*.swp
-*.swo
-*.swn
-
-# Libraries (if you're including external libraries)
-/lib/
-/libraries/__pycache__/
-/libraries/*/__pycache__/
-/libraries/*/src/__pycache__/
-
-# Documentation (optional - uncomment if you keep docs separate)
-# /schematics/
-# /datasheets/
-# /documentation/
-# /hardware/
-# /variants/
-
-# Logs and Databases
-*.log
-*.sql
-*.sqlite
-*.db
-*.dbf
-
-# Debug files
-*.dSYM/
-*.su
-*.idb
-*.pdb
-*.ilk
 
 # Temporary files
 *.tmp
